@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
+.env.*
+/policy.json
+/policy.pending.json
+/ip.merge.txt
+/ipv4_source.txt
+*.xdb
+/generated/
+/backups/
+*.log
+*.zip
