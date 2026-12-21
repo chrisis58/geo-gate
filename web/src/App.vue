@@ -690,7 +690,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="!state.update.time" class="form-error">请补全更新时间。</p>
             <div class="note">
-              <Clock3 />此设置仅写入导出的 JSON，需配套服务端支持。网页不会创建定时任务。
+              <Clock3 />导出 JSON 后，在服务器执行 geoctl apply 时同步定时计划。网页不会连接服务器。
             </div>
           </div>
         </section>
@@ -888,7 +888,7 @@ onBeforeUnmount(() => {
             3.
             已确认的编辑自动保存在当前浏览器，重新打开时恢复上次选中的策略。导出只包含当前策略。更换设备或清理浏览器数据前请分别备份。
           </p>
-          <p class="note"><Info />当前版本仅编辑策略。服务器现有单端口脚本尚不读取此多规则 JSON。</p>
+          <p class="note"><Info />手动上传 policy.json 后，用 geoctl check 只读检查，确认后再用 geoctl apply 部署。</p>
         </div>
       </template>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>

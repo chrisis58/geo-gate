@@ -4,6 +4,11 @@ import { useProfiles } from '../src/profiles'
 import assert from 'node:assert/strict'
 import { clone, emptyPolicy, parsePolicy, serialize, validate, sample, warnings } from '../src/policy'
 import { provinces, matchesArea } from '../src/areas'
+import serverRegions from '../../server/regions.json'
+
+test('服务端地区清单与浏览器选项完全一致', () => {
+  assert.deepEqual(serverRegions, Object.fromEntries(provinces.map((p) => [p.name, p.cities])))
+})
 
 test('示例可无损导入导出，兼容 UTF-8 BOM', () => {
   assert.deepEqual(parsePolicy('\uFEFF' + serialize(sample)), sample)

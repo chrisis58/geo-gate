@@ -6,9 +6,22 @@
 
 纯前端页面支持新建策略、地区和端口规则编辑、全局及单规则白名单、更新设置、校验，以及 JSON 导入与导出。可直接打开构建后的 `web/dist/index.html`。从源码运行请参阅 [前端说明](web/README.md)。
 
-首次打开载入 [示例策略](examples/policy.json)。点击顶部策略名称管理多个独立 Profile，已确认的更改和上次选择自动保存在当前浏览器。导出仅包含当前策略，请定期备份。多规则 [JSON v1](schemas/policy-v1.schema.json) 供后续服务端对接，以下单端口命令行工具暂不读取该文件。
+首次打开载入 [示例策略](examples/policy.json)。点击顶部策略名称管理多个独立 Profile，已确认的更改和上次选择自动保存在当前浏览器。导出仅包含当前策略，请定期备份。服务端通过 `geoctl` 读取 [JSON v1](schemas/policy-v1.schema.json)。
 
-## Linux 单端口工具
+## Linux 多规则服务端
+
+在仓库根目录执行以下命令，可用 Web 导出的 `policy.json` 校验策略、生成批次并查看更新计划。生成时默认下载官方全库，也可加 `--input` 指定本地文件。
+
+```bash
+python3 geoctl validate --policy policy.json
+python3 geoctl generate --policy policy.json --output preview.nft
+sudo nft -c -f preview.nft
+python3 geoctl timer --policy policy.json
+```
+
+安装、日志灰度、正式加载、systemd 定时更新、离线恢复与回滚见 [服务端指南](server/README.md)。新旧工具共享 `inet geo_port_filter`，迁移时先停用旧定时任务，避免两者互相覆盖。
+
+## 旧版单端口工具（独立使用）
 
 适用于 Linux 主机本地监听的单个 TCP 或 UDP 端口。依赖 Python 3.9+ 标准库、Bash 和 nftables。生成文件不需要 root，校验和部署通常需要 root 或 CAP_NET_ADMIN。脚本默认只生成文件，默认模式为 `log-only`。
 
