@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 if ((EUID != 0)); then echo '请使用 root 安装' >&2; exit 1; fi
-for cmd in nft systemctl /usr/bin/python3; do command -v "$cmd" >/dev/null; done
+for cmd in nft systemctl systemd-run /usr/bin/python3; do command -v "$cmd" >/dev/null; done
 /usr/bin/python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3,9) else "需要 Python 3.9+")'
 base=/opt/geo-gate
 install -d -m 0755 "$base" "$base/server" /usr/local/sbin

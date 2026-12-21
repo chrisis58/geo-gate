@@ -1,6 +1,7 @@
 """GeoGate v1 command line."""
 
 import argparse
+import math
 from http.client import HTTPException
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from extract_city_cidrs import write_atomic
 from .policy import active_rules, load_policy, active_ips, require
-from . import runtime
+from . import guard, runtime
 
 
 def parser():
@@ -20,7 +21,7 @@ def parser():
         ("timer", "预览 systemd timer 内容"),
         ("generate", "仅写出 nft 文件，不接触防火墙"),
         ("check", "构建并运行 nft -c -f，只读"),
-        ("apply", "部署完整策略并同步定时计划，会更改系统"),
+        ("apply", "临时部署策略，60 秒内未确认则自动回滚"),
     ]:
         p = sub.add_parser(action, help=help_text, allow_abbrev=False)
         p.add_argument("--policy", type=Path, required=True, help="Web 端导出的 policy.json")
@@ -32,27 +33,40 @@ def parser():
         ("status", "查看本机已部署版本"),
         ("update", "按已确认的策略下载、验证、更新，可能更改防火墙"),
         ("restore", "从本机最后成功版本恢复防火墙，不联网"),
-        ("rollback", "恢复上一版规则、数据和定时计划"),
+        ("rollback", "撤销试用，若无试用则恢复上一版规则、数据和定时计划"),
     ]:
         sub.add_parser(action, help=help_text)
+    confirm = sub.add_parser("confirm", help="确认本次临时策略并同步计划")
+    confirm.add_argument("token", metavar="VERSION", help="apply 输出的 gen-... 版本号")
     return root
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        if len(argv) == 2 and argv[0] == "_watch":
+            runtime.watch(argv[1])
+            return 0
+        args = parser().parse_args(argv)
         if args.action == "status":
+            record = guard.read(runtime.STATE)
             history = runtime.versions()
-            if not history:
+            if record and (not history or history[0].name != record["id"]):
+                left = math.ceil(guard.remaining(record))
+                print("待确认", record["id"], "剩余", left, "秒")
+                if left:
+                    print("sudo /usr/local/sbin/geoctl confirm", record["id"])
+            if not history and not record:
                 print("尚未部署策略")
             for i, directory in enumerate(history):
                 policy = load_policy(directory / "policy.json")
-                print("当前" if i == 0 else "上一版", directory.name, repr(policy["name"]),
+                print("最近已确认" if i == 0 else "上一版", directory.name, repr(policy["name"]),
                       "启用规则", len(active_rules(policy)), "数据源", policy["update"]["source"])
             return 0
-        if args.action in ("apply", "update", "restore", "rollback"):
+        if args.action in ("apply", "confirm", "update", "restore", "rollback"):
             require(sys.platform.startswith("linux"), "部署操作仅支持 Linux")
-            runtime.deploy(args.action, getattr(args, "policy", None), getattr(args, "input", None))
+            runtime.deploy(args.action, getattr(args, "policy", None), getattr(args, "input", None),
+                           getattr(args, "token", None))
             return 0
         policy = load_policy(args.policy)
         if args.action == "timer":

@@ -19,7 +19,9 @@ sudo nft -c -f preview.nft
 python3 geoctl timer --policy policy.json
 ```
 
-安装、日志灰度、正式加载、systemd 定时更新、离线恢复与回滚见 [服务端指南](server/README.md)。新旧工具共享 `inet geo_port_filter`，迁移时先停用旧定时任务，避免两者互相覆盖。
+**`geoctl apply` 临时生效后，请在 60 秒内执行终端输出的确认命令，超时未确认将自动回滚。** 可以直接在当前会话确认。确认成功后才发布版本和更新计划。
+
+安装、日志灰度、正式加载、systemd 定时更新、离线恢复与回滚见 [服务端指南](server/README.md)。新旧工具共享 `inet geo_port_filter`，迁移时先停用旧定时任务，避免两者互相覆盖。旧单端口脚本不提供确认窗口。
 
 ## 旧版单端口工具（独立使用）
 

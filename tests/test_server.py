@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from server import runtime
+from server import runtime, guard
 from server.__main__ import main
 from server.policy import load_policy, validate
 from server.rules import render, RESET
@@ -94,6 +94,19 @@ class Validation(Fixture):
 
 
 class Compiler(Fixture):
+    def test_first_deployment_capture_only_owns_one_table(self):
+        tables = [{"table": {"family": "inet", "name": "unrelated"}}]
+        saved = "table inet geo_port_filter { }\n"
+        def listing(args, **kwargs):
+            if args == ["nft", "-j", "list", "tables"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"nftables": tables}))
+            self.assertEqual(args, ["nft", "-n", "list", "table", "inet", "geo_port_filter"])
+            return subprocess.CompletedProcess(args, 0, saved)
+        with patch.object(guard.subprocess, "run", side_effect=listing):
+            self.assertEqual(guard.initial_rules(), RESET)
+            tables.append({"table": {"family": "inet", "name": "geo_port_filter"}})
+            self.assertEqual(guard.initial_rules(), RESET + saved)
+
     def test_rules_and_scope(self):
         self.p["rules"][0]["name"] = 'test" ; flush ruleset'
         self.p["rules"][0]["allow_ips"] = ["192.0.2.64/26"]
@@ -179,6 +192,9 @@ class SimulatedDeployment(Fixture):
             (runtime, "locked", {"side_effect": nullcontext}),
             (runtime, "STATE", {"new": self.root}),
             (runtime, "TIMER", {"new": self.root / "test.timer"}),
+            (guard, "launch", {}), (guard, "boot", {"return_value": "boot-one"}),
+            (guard, "now", {"return_value": 1000.0}),
+            (guard, "initial_rules", {"return_value": RESET}),
             (runtime.os, "umask", {}),
             (runtime.subprocess, "run", {"side_effect": AssertionError("real command forbidden")}),
             (runtime, "check", {}), (runtime, "activate", {}), (runtime, "set_timer", {}),
@@ -187,8 +203,109 @@ class SimulatedDeployment(Fixture):
             m = patch.object(obj, attr, **kwargs)
             m.start()
             self.addCleanup(m.stop)
-        runtime.deploy("apply", self.policy, self.db)
+        self.approve()
         self.first = runtime.versions()[0]
+
+    def start(self):
+        runtime.deploy("apply", self.policy, self.db)
+        return guard.read(self.root)["id"]
+
+    def approve(self):
+        runtime.deploy("confirm", token=self.start())
+
+    def test_apply_prints_confirmation_without_session_requirement(self):
+        with redirect_stdout(io.StringIO()) as output:
+            token = self.start()
+        message = output.getvalue()
+        self.assertIn("60 秒", message)
+        self.assertIn("超时未确认将自动回滚", message)
+        self.assertNotIn("SSH", message)
+        self.assertEqual(message.strip().splitlines()[-1], f"sudo /usr/local/sbin/geoctl confirm {token}")
+
+    def test_late_confirm_restores_original_at_exact_deadline(self):
+        token = self.start()
+        self.assertEqual(guard.read(self.root)["deadline"], 1060)
+        self.assertEqual(runtime.versions(), [self.first])
+        guard.now.return_value = 1060
+        with self.assertRaisesRegex(ValueError, "超时"):
+            runtime.deploy("confirm", token=token)
+        self.assertIsNone(guard.read(self.root))
+        self.assertEqual(runtime.versions(), [self.first])
+        self.assertEqual(runtime.activate.call_args.args[0].name, "fallback.nft")
+        self.assertEqual(runtime.set_timer.call_count, 1)
+
+    def test_confirm_keeps_new_rules_without_loading_twice(self):
+        token = self.start()
+        with self.assertRaisesRegex(ValueError, "不匹配"):
+            runtime.deploy("confirm", token="gen-wrong")
+        guard.now.return_value = 1059.99
+        runtime.deploy("confirm", token=token)
+        guard.now.return_value = 1061
+        runtime.watch(token)
+        self.assertEqual(runtime.versions(), [self.root / token, self.first])
+        self.assertEqual(runtime.activate.call_count, 2)
+        self.assertRaises(ValueError, runtime.deploy, "confirm", token=token)
+
+    def test_waiting_blocks_other_writers_and_old_workers(self):
+        token = self.start()
+        self.assertRaises(ValueError, self.start)
+        runtime.deploy("update")
+        runtime.fetch.assert_not_called()
+        runtime.deploy("rollback")
+        second = self.start()
+        runtime.watch(token)
+        self.assertEqual(guard.read(self.root)["id"], second)
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_watchdog_must_start_before_apply(self):
+        guard.launch.side_effect = OSError("systemd unavailable")
+        self.assertRaises(OSError, self.start)
+        runtime.activate.assert_called_once()
+        self.assertIsNone(guard.read(self.root))
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_reboot_and_interrupted_apply(self):
+        token = self.start()
+        guard.boot.return_value = "next-boot"
+        runtime.deploy("restore")
+        self.assertFalse((self.root / token).exists())
+        token = self.start()
+        guard.write(self.root, {"id": token, "boot": guard.boot(), "deadline": 0})
+        runtime.watch(token)
+        self.assertIsNone(guard.read(self.root))
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_timeout_retry_retains_fallback_on_nft_error(self):
+        token = self.start()
+        guard.now.return_value += 61
+        runtime.activate.side_effect = OSError("busy")
+        self.assertRaises(OSError, runtime.watch, token)
+        self.assertTrue((self.root / token / "fallback.nft").is_file())
+        self.assertEqual(guard.read(self.root)["id"], token)
+        runtime.activate.side_effect = None
+        runtime.watch(token)
+        self.assertIsNone(guard.read(self.root))
+
+    def test_first_install_preserves_preexisting_table(self):
+        (self.root / "versions.json").unlink()
+        for text in (RESET, RESET + "table inet geo_port_filter { }\n"):
+            guard.initial_rules.return_value = text
+            token = self.start()
+            self.assertEqual((self.root / token / "fallback.nft").read_text(), text)
+            guard.now.return_value += 61
+            runtime.watch(token)
+            self.assertEqual(runtime.versions(), [])
+            self.assertIsNone(guard.read(self.root))
+            self.assertEqual(runtime.activate.call_args.args[0], self.root / token / "fallback.nft")
+
+    def test_committed_manifest_wins_if_pending_cleanup_interrupted(self):
+        token = self.start()
+        runtime.commit(self.root / token, [self.first])
+        guard.now.return_value += 61
+        runtime.watch(token)
+        self.assertEqual(runtime.activate.call_count, 2)
+        self.assertEqual(runtime.versions()[0].name, token)
+        self.assertIsNone(guard.read(self.root))
 
     def test_timer_never_reads_new_upload_or_reloads_unchanged_data(self):
         self.policy.write_text("{}", encoding="utf-8")
@@ -223,16 +340,17 @@ class SimulatedDeployment(Fixture):
     def test_disabled_update_no_network(self):
         self.p["update"]["enabled"] = False
         self.policy.write_text(json.dumps(self.p), encoding="utf-8")
-        runtime.deploy("apply", self.policy, self.db)
+        self.approve()
         runtime.set_timer.assert_called_with("")
         runtime.deploy("update")
         runtime.fetch.assert_not_called()
 
     def test_timer_failure_does_not_activate(self):
         runtime.set_timer.side_effect = [OSError("simulated timer failure"), None]
-        self.assertRaises(OSError, runtime.deploy, "apply", self.policy, self.db)
+        self.assertRaises(OSError, self.approve)
         self.assertEqual(runtime.versions(), [self.first])
-        runtime.activate.assert_called_once()
+        self.assertEqual(runtime.activate.call_count, 3)
+        self.assertIsNone(guard.read(self.root))
 
     def test_changed_ranges_rebuild_the_selected_set(self):
         self.db.write_bytes(SAMPLE.replace("1.1.2.127", "1.1.2.63")
@@ -251,6 +369,6 @@ class SimulatedDeployment(Fixture):
                 raise OSError("full")
             write(path, data)
         with patch.object(runtime, "write_atomic", side_effect=disk_error):
-            self.assertRaises(OSError, runtime.deploy, "apply", self.policy, self.db)
-        runtime.activate.assert_called_with(self.first / "rules.nft")
+            self.assertRaises(OSError, self.approve)
+        self.assertEqual(runtime.activate.call_args.args[0].name, "fallback.nft")
         self.assertEqual(runtime.versions(), [self.first])

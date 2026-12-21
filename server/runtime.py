@@ -1,4 +1,4 @@
-"""Stateful operations. Only explicit Linux deployment commands call activate()."""
+"""Linux deployments, scheduled updates and supervised rollback."""
 
 import hashlib
 import json
@@ -8,10 +8,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from urllib.request import urlopen
 
 from extract_city_cidrs import SOURCES, write_atomic
+from . import guard
 from .policy import active_rules, load_policy, require
 from .rules import RESET, render
 
@@ -104,7 +106,7 @@ def check(path):
 
 
 def activate(path):
-    subprocess.run(["nft", "-f", str(path)], check=True)
+    subprocess.run(["nft", "-f", str(path)], check=True, timeout=30)
 
 
 @contextmanager
@@ -127,44 +129,150 @@ def versions():
     return [STATE / name for name in names]
 
 
+def commit(candidate, old):
+    history = [candidate] + old[:1]
+    write_atomic(STATE / "versions.json", json.dumps([d.name for d in history]) + "\n")
+    for stale in old[1:]:
+        if stale not in history:
+            shutil.rmtree(stale, ignore_errors=True)
+
+
 def publish(candidate, old, schedule):
-    """Single kernel transaction, then publish the manifest; undo if disk commit fails."""
+    """Immediate publication only for refresh or a previously approved version."""
     rules = candidate / "rules.nft"
     check(rules)
     old_timer = TIMER.read_text(encoding="utf-8") if schedule and TIMER.exists() else ""
-    policy = load_policy(candidate / "policy.json")
-    history = [candidate] + old[:1]
-    manifest = json.dumps([d.name for d in history]) + "\n"
-    fallback = STATE / "remove.nft"
-    if not old:
-        write_atomic(fallback, RESET)
-        check(fallback)
     try:
         if schedule:
-            set_timer(timer_text(policy))
+            set_timer(timer_text(load_policy(candidate / "policy.json")))
         activate(rules)
         try:
-            write_atomic(STATE / "versions.json", manifest)
+            commit(candidate, old)
         except OSError:
-            activate(old[0] / "rules.nft" if old else fallback)
+            activate(old[0] / "rules.nft")
             raise
     except Exception:
         if schedule:
             set_timer(old_timer)
         raise
-    for stale in old[1:]:
-        if stale not in history:
-            shutil.rmtree(stale, ignore_errors=True)
     print("已生效", candidate.name)
-    if schedule:
-        print("定时更新", calendar(policy) or "已关闭")
 
 
-def deploy(action, policy_path=None, local=None):
-    """Serialise apply, update, restore and rollback across timer and operator."""
+def pending(old):
+    """Called under lock. A committed manifest wins if confirm was interrupted."""
+    record = guard.read(STATE)
+    if record and old and old[0].name == record["id"]:
+        (STATE / "pending.json").unlink()
+        return None
+    return record
+
+
+def revert(record):
+    directory = STATE / record["id"]
+    # Keep pending.json until restoration succeeds. systemd can retry on failure.
+    activate(directory / "fallback.nft")
+    if "old_timer" in record:
+        set_timer(record["old_timer"])
+    (STATE / "pending.json").unlink()
+    shutil.rmtree(directory, ignore_errors=True)
+    print("已撤销未确认策略，恢复试用前规则", record["id"])
+
+
+def trial(candidate, old):
+    check(candidate / "rules.nft")
+    fallback = candidate / "fallback.nft"
+    if old:
+        shutil.copyfile(old[0] / "rules.nft", fallback)
+    else:
+        write_atomic(fallback, guard.initial_rules())
+    check(fallback)
+    # Deadline zero means the applying process died before recording success.
+    # The separate worker must acquire the same lock before it can revert.
+    record = {"id": candidate.name, "boot": guard.boot(), "deadline": 0}
+    guard.write(STATE, record)
+    try:
+        guard.launch(candidate)
+    except BaseException:
+        (STATE / "pending.json").unlink()
+        raise
+    try:
+        activate(candidate / "rules.nft")
+        record["deadline"] = guard.now() + guard.SECONDS
+        guard.write(STATE, record)
+    except BaseException:
+        revert(record)
+        raise
+    print(f"策略 {candidate.name} 已临时生效。")
+    print(f"请在 {guard.SECONDS} 秒内执行以下命令确认，超时未确认将自动回滚。\n")
+    print("sudo /usr/local/sbin/geoctl confirm", candidate.name)
+
+
+def confirm(record, old, token):
+    require(record is not None, "没有待确认策略")
+    require(record["id"] == token, "版本号不匹配，请用 geoctl status 查看待确认版本")
+    candidate = STATE / token
+    schedule = timer_text(load_policy(candidate / "policy.json"))
+    if guard.remaining(record) <= 0:
+        revert(record)
+        raise ValueError("确认已超时，已恢复试用前规则")
+    # A crash while reconfiguring systemd must also undo the schedule.
+    record["old_timer"] = TIMER.read_text(encoding="utf-8") if TIMER.exists() else ""
+    guard.write(STATE, record)
+    try:
+        set_timer(schedule)
+        commit(candidate, old)
+    except Exception:
+        if candidate not in versions():
+            revert(record)
+        raise
+    (STATE / "pending.json").unlink()
+    (candidate / "fallback.nft").unlink(missing_ok=True)
+    (candidate / "watch.ready").unlink(missing_ok=True)
+    print("已确认策略并同步更新计划", token)
+
+
+def watch(token):
+    record = guard.read(STATE)
+    if not record or record["id"] != token:
+        return
+    (STATE / token / "watch.ready").touch()
+    while True:
+        # Sleep outside the lock. A late worker must never undo a later apply.
+        record = guard.read(STATE)
+        if not record or record["id"] != token:
+            return
+        wait = guard.remaining(record)
+        if wait > 0:
+            time.sleep(min(wait, 1))
+            continue
+        with locked():
+            record = pending(versions())
+            if not record or record["id"] != token:
+                return
+            if guard.remaining(record) <= 0:
+                revert(record)
+                return
+
+
+def deploy(action, policy_path=None, local=None, token=None):
+    """Serialise operator actions, timed refresh and timeout recovery."""
     os.umask(0o077)
     with locked():
         old = versions()
+        record = pending(old)
+        if action == "confirm":
+            confirm(record, old, token)
+            return
+        if record:
+            if action in ("restore", "rollback") or guard.remaining(record) <= 0:
+                revert(record)
+                if action == "apply":
+                    raise ValueError("上次试用已过期并撤销，本次尚未部署，请重新运行 apply")
+                return
+            if action == "update":
+                print("等待人工确认，本次更新跳过")
+                return
+            raise ValueError("已有待确认策略，请先 confirm 或 rollback")
         require(old or action == "apply", "没有已生效策略，请先执行 apply")
         if action == "restore":
             rules = old[0] / "rules.nft"
@@ -185,7 +293,11 @@ def deploy(action, policy_path=None, local=None):
             if not build(policy, candidate, local, previous=old[0] if updating else None):
                 print("地址库未变化，保留现有规则与计数器")
                 return
-            publish(candidate, old, not updating)
+            if updating:
+                publish(candidate, old, False)
+            else:
+                trial(candidate, old)
         finally:
-            if candidate not in versions():
+            record = guard.read(STATE)
+            if candidate not in versions() and (not record or record["id"] != candidate.name):
                 shutil.rmtree(candidate, ignore_errors=True)
