@@ -54,4 +54,6 @@ bash scripts/build.sh                     # dist/ 下的 Linux 程序、压缩�
 (cd web && npm ci && npm run build)       # 用浏览器打开 web/dist/index.html
 ```
 
+推送 Git 标签后，[Go tag build](https://github.com/chrisis58/geo-gate/actions/workflows/go.yml) 会运行检查和测试，将标签写入 `geogate --version`。在该次运行的 **Artifacts** 中下载 `geogate-linux`，包含两种架构的程序、压缩包和 `SHA256SUMS`。
+
 [控制台与本地存储](web/README.md) · [离线部署、迁移与卸载](server/README.md) · [架构与参考项目](ARCHITECTURE.md) · [策略格式](schemas/policy-v1.schema.json) · [第三方声明](server/NOTICES.txt)
