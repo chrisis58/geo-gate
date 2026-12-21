@@ -24,6 +24,14 @@ Vue 3 + TypeScript + Vite。无需管理后端。打包后的 `dist/index.html` 
 
 建议使用固定的站点地址。直接双击 HTML 时，[不同浏览器对本地文件存储的处理可能不同](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage)。移动或重命名 HTML、更换浏览器或站点地址后可能看不到之前的档案。隐私窗口退出、清除站点数据前请逐份导出备份。
 
+## GitHub Pages
+
+[在线控制台](https://chrisis58.github.io/geo-gate/) 与本地 HTML 的浏览器存档相互独立。切换时请先导出 JSON，再到新页面导入。
+
+向 `main` 推送前端代码、测试、构建配置、依赖、内置示例、策略格式、地区清单或 [Pages 工作流](../.github/workflows/pages.yml) 的改动时，会自动运行测试和构建。单元测试、构建和浏览器测试通过后，只发布 `web/dist/`。仅修改文档或 Go 代码时跳过发布。
+
+手动发布时，打开 [Actions → Deploy GeoGate to GitHub Pages](https://github.com/chrisis58/geo-gate/actions/workflows/pages.yml)，点击 **Run workflow**，选择 `main` 并运行。
+
 ## 从源码运行
 
 使用 Node.js 20.19+ 或 22.12+ 及 npm。在仓库根目录执行以下命令。

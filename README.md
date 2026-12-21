@@ -6,7 +6,7 @@ GeoGate 按中国大陆省市或 IP 白名单限制 Linux 本机 TCP、UDP 端�
 
 ## 配置策略
 
-用浏览器打开静态控制台（[从源码构建](#从源码构建)），新建策略或导入[示例策略](examples/scoped-whitelist.json)。请将示例地址替换为真实出口 IP。
+打开 [GeoGate 在线控制台](https://chrisis58.github.io/geo-gate/) 或[构建离线版](#从源码构建)，新建策略或导入[示例策略](examples/scoped-whitelist.json)。请将示例地址替换为真实出口 IP。
 
 在 **访问规则 → 添加规则 → 执行模式** 中选择如何处理外部新连接。
 
