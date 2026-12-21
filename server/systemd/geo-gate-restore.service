@@ -5,12 +5,10 @@ Wants=network-pre.target
 After=local-fs.target nftables.service
 Before=network-pre.target shutdown.target
 Conflicts=shutdown.target
-ConditionPathExists=|/var/lib/geo-gate/versions.json
-ConditionPathExists=|/var/lib/geo-gate/pending.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/geoctl restore
+ExecStart=/usr/local/sbin/geogate restore
 UMask=0077
 RemainAfterExit=yes
 

@@ -62,6 +62,7 @@ class RealTimeout(unittest.TestCase):
             root = Path(tmp)
             (root / "gen-original").mkdir()
             (root / "gen-original/rules.nft").write_bytes(PREVIOUS)
+            (root / "gen-original/rules.sha256").write_text(runtime.sha256(root / "gen-original/rules.nft"))
             (root / "versions.json").write_text('["gen-original"]')
             (root / "data.txt").write_bytes(SAMPLE.encode())
             child = subprocess.run([sys.executable, "-I", str(HERE), "client", tmp],

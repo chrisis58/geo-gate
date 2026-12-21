@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -105,16 +106,33 @@ def build(policy, directory, local=None, strict=True, previous=None):
             return None
     text, stats = render(policy, db, strict)
     write_atomic(directory / "rules.nft", text)
+    write_atomic(directory / "rules.sha256", sha256(directory / "rules.nft") + "\n")
     print(stats)
     return directory / "rules.nft"
 
 
+def snapshot(path):
+    data = path.read_bytes()
+    if path.name == "rules.nft":
+        expected = path.with_suffix(".sha256").read_text(encoding="ascii").strip()
+        require(hashlib.sha256(data).hexdigest() == expected, "规则快照校验失败，拒绝加载")
+    return data.decode("utf-8")
+
+
 def check(path):
-    firewall.transaction(STATE, path.read_text(encoding="utf-8"), check=True)
+    firewall.transaction(STATE, snapshot(path), check=True)
 
 
 def activate(path):
-    firewall.transaction(STATE, path.read_text(encoding="utf-8"))
+    text = snapshot(path)
+    firewall.transaction(STATE, text)
+    # A failed diagnostic read after an atomic commit must not turn that
+    # successful kernel change into an apparent deployment failure.
+    try:
+        if text != EMPTY:
+            write_atomic(STATE / "live.sha256", firewall.fingerprint() + "\n")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"无法记录运行中规则摘要，请执行 geoctl doctor：{exc}", file=sys.stderr)
 
 
 @contextmanager
@@ -196,7 +214,7 @@ def trial(candidate, old):
     check(candidate / "rules.nft")
     fallback = candidate / "fallback.nft"
     if old and not disabled():
-        shutil.copyfile(old[0] / "rules.nft", fallback)
+        write_atomic(fallback, snapshot(old[0] / "rules.nft"))
     else:
         write_atomic(fallback, EMPTY)
     check(fallback)
@@ -314,12 +332,32 @@ def enable(current):
     print("已恢复已确认策略及其更新计划", current.name)
 
 
+def reconcile(current, policy):
+    """Under lock, restore a missing table, never overwrite a changed one."""
+    if not active_rules(policy):
+        return
+    rules = current / "rules.nft"
+    snapshot(rules)
+    if firewall.owned(STATE):
+        expected = (STATE / "live.sha256").read_text(encoding="ascii").strip()
+        require(firewall.fingerprint() == expected,
+                "运行中规则已变化，请核查后执行 geoctl restore")
+        return
+    check(rules)
+    activate(rules)
+    print("已离线恢复丢失的专用表", current.name)
+
+
 def deploy(action, policy_path=None, local=None, token=None, purge=False):
     """Serialise operator actions, timed refresh and timeout recovery."""
     os.umask(0o077)
     with locked():
         old = versions()
         record = pending(old)
+        if action == "reconcile":
+            if not record and old and not disabled():
+                reconcile(old[0], load_policy(old[0] / "policy.json"))
+            return
         if action == "confirm":
             confirm(record, old, token)
             return
@@ -361,10 +399,13 @@ def deploy(action, policy_path=None, local=None, token=None, purge=False):
             return
         updating = action == "update"
         policy = load_policy(old[0] / "policy.json" if updating else policy_path)
-        if updating and not calendar(policy):
-            print("未启用更新或没有启用规则，跳过")
-            return
-        firewall.owned(STATE)
+        if updating:
+            reconcile(old[0], policy)
+            if not calendar(policy):
+                print("未启用更新或没有启用规则，跳过")
+                return
+        else:
+            firewall.owned(STATE)
         candidate = Path(tempfile.mkdtemp(dir=STATE, prefix="gen-"))
         try:
             if not build(policy, candidate, local, previous=old[0] if updating else None):

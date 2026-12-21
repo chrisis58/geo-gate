@@ -1,99 +1,86 @@
 # GeoGate Linux 服务端
 
-依赖 Python 3.9+ 标准库、Bash、运行中的 systemd（含 systemd-run）和支持命名 interval set 的 nftables。读取 Web 导出的单个 `policy.json`。浏览器不需要联网到服务器。每次部署管理一个完整的 `inet geo_gate_filter` 表，切换 Profile 部署会替换上一份配置。
+Go 静态二进制直接使用 NETLINK_NETFILTER 管理 nftables。数据包由内核过滤。CLI 不常驻，不监听网络端口。systemd 负责定时更新、开机恢复、完整性检查和独立超时回滚。
 
-表名固定，不可通过策略修改。首次创建采用 `create table` 排斥同名表。服务端在本地保存随机归属标识，并在表内创建对应的空标记链。替换或删除时，删除标记链和删除专用表必须在同一个原子事务中成功。若表已被外部工具接管，则停止写入。请勿修改专用表或在里面存放手写规则。标记用于防误操作，拥有防火墙管理权限的用户仍可修改规则。
+## 环境和安装
 
-## 1. 文件预览与只读验证
-
-在仓库或服务端压缩包的根目录执行。可先用 `examples/policy.json` 替换以下配置文件，示例中的白名单不能作为真实运维出口。
-
-```bash
-python3 geoctl validate --policy policy.json
-python3 geoctl timer --policy policy.json
-python3 geoctl generate --policy policy.json --output preview.nft
-sudo nft -c -f preview.nft
-```
-
-- `validate` 只检查 JSON。仅接受版本 1、UTF-8、最大 2 MiB。独立校验省市、协议、端口冲突、模式、白名单和更新计划。拒绝未知字段、重复键和自定义下载 URL。
-- `timer` 仅预览计划。`generate` 仅生成文件。默认读取策略指定的官方数据源。可加 `--input /path/to/ipv4_source.txt` 或 `--input /path/to/ip.merge.txt`。本地生成允许不连续的小样本并跳过异常行。
-- `check` 在临时目录中编译，然后调用 [nft 的只读校验](https://netfilter.org/projects/nftables/manpage.html)。所有在线生成，以及 `check` 和 `apply` 的本地输入，都检查全库从首地址到末地址的连续性与合法性。要保证校验与正式部署使用完全相同的数据，应对两次操作提供同一份未变更的本地全库。
-- 任何启用规则里的指定城市或整省找不到网段时停止更新，不自动扩大地区范围。直辖市和部分自治州使用已知简称匹配。地区列表取自前端使用的 `@vant/area-data`，见 [许可](AREA-LICENSE.txt)。地理归属可能受运营商、VPN 和代理影响，仍须做好业务认证。
-
-## 2. 安装、观察和正式应用
-
-以下步骤仅在目标 Linux 服务器上执行。先确认云控制台可用，保留当前 SSH 会话，填写真实管理员公网 IPv4 并确认能新建连接。单端口脚本和多规则服务端各有独立标记，不能同时管理该表。预览文件只允许新建表，已有部署请使用 `geoctl check` 和 `geoctl apply`。
+- 需要支持 nftables、inet 过滤、连接跟踪和 interval set 的 Linux，运行中的 systemd、systemctl、systemd-run，以及管理本机网络的权限。在线更新还需要 DNS、HTTPS 和可信 CA 证书。
+- 不依赖 Python、Bash、Go 运行环境、nft 或 iptables 命令行。可选开发测试使用 Python、nft 及其他 Linux 工具作为外部验证手段。
+- 先执行 `uname -m`。x86_64 选 amd64，aarch64 选 arm64。核对同一版本的 SHA256SUMS。以下示例用 x86_64。
 
 ```bash
-sudo bash server/install.sh
-sudo /usr/local/sbin/geoctl check --policy ./policy.json
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x geogate-linux-amd64
+sudo ./geogate-linux-amd64 install
+sudo geogate doctor
 ```
 
-安装程序将代码复制到 `/opt/geo-gate`，创建 `/usr/local/sbin/geoctl`，安装 systemd 服务并启用开机恢复，不立即加载规则。请从独立解压目录安装，不要直接在安装目标目录内运行安装程序。
+若使用压缩包，先解压对应架构的 `.tar.gz`，在解压目录执行 `sudo ./geogate install`。安装复制单个二进制到 `/usr/local/sbin/geogate`，从内嵌模板安装 `geo-gate-*.service` 和完整性检查定时器。首次安装不加载策略。程序从 `/var/lib/geo-gate` 读取本机状态。请勿手动编辑或与其他工具共用该目录。
 
-**以下命令会改动目标服务器规则。** 首次在 Web 中将规则设为「仅日志」并重新导出、上传，确认 `check` 通过后执行。
+**从 Python 版迁移**。只复用 Web 导出的 JSON v1。先备份原策略和必要的本地地址库，确认系统防火墙已经提供基础限制，再使用原版 `geoctl uninstall`，将保留的状态目录完整移至独立备份位置。确认旧单端口脚本、计划任务和开机加载已停用，旧专用表已妥善处理，再安装 Go 版并重新部署。不会自动接管旧表、转换历史快照或移除外部配置。迁移间隔内 GeoGate 不提供地域限制。
+
+## 预览与部署
 
 ```bash
-sudo /usr/local/sbin/geoctl apply --policy ./policy.json
+geogate validate --policy policy.json
+geogate timer --policy policy.json
+geogate generate --policy policy.json --input ipv4_source.txt --output preview.nft
+sudo geogate check --policy policy.json --input ipv4_source.txt
+sudo geogate apply --policy policy.json --input ipv4_source.txt
 ```
 
-### 60 秒确认窗口
+- `validate` 独立检查 UTF-8、JSON v1 字段、地区、白名单、端口、协议及计划。文件上限 2 MiB。`timer` 只预览计划。
+- `generate` 输出可读的 nft 文本供审阅。本地预览可接受片段，线上和部署操作检查连续全库。省略 `--input` 时使用策略指定的 GitHub、Gitee 或固定 v2.7.0 数据源。为保证检查和部署数据一致，可显式提供同一份本地全库。旧版七列和新版七列都支持。
+- `check` 先只读检查目标表归属，再在程序新建的网络命名空间内提交临时规则给内核验证。仅验证进程持有该网络，进程退出即释放。创建隔离环境需要 CAP_SYS_ADMIN。无法隔离时直接失败，绝不回退到本机网络加载。`apply` 通过原生 Netlink 在目标命名空间中提交单个事务，无需解析预览文件。
+- `apply` 会真实修改访问控制。先保留云控制台、当前 SSH 连接并设置运维出口白名单。先用仅日志模式，核对 `sudo journalctl -k --since '10 minutes ago'` 中的 `geo-gate ` 前缀及实际新连接后再切换到拦截。
+- 启用前，独立的临时 systemd 看护服务须完成就绪握手。临时生效后开始 60 秒计时。执行输出的 `sudo geogate confirm gen-...` 命令即可在当前会话确认。`sudo geogate status` 显示剩余时间和命令。超时或重启撤销未确认策略。首次部署或从停用状态试用失败时只移除试用表。主机停止运行或内核拒绝写入时无法保证按时恢复。
+- 不同 Profile 会替换整个已部署策略。关闭策略或关闭所有规则后重新应用并确认可移除专用表。只关闭 IP 库自动更新会保留过滤。
 
-1. `apply` 启动独立的临时 [systemd 服务](https://man7.org/linux/man-pages/man1/systemd-run.1.html)，确认回滚进程就绪后才加载候选规则。新规则成功加载时开始计时。终端会打印含本次版本号的完整确认命令。
-2. 请在 60 秒内执行终端输出的确认命令，超时未确认将自动回滚。可直接在当前会话确认，也可用 `geoctl status` 查看剩余秒数和确认命令。下方版本号仅为示例。
+## 规则和共存
 
-```bash
-sudo /usr/local/sbin/geoctl status
-sudo /usr/local/sbin/geoctl confirm gen-xxxxxxxx
-sudo journalctl -k --since '10 minutes ago' | grep -F 'geo-gate '
-```
+固定表名 `inet geo_gate_filter`。每台机器保存独立随机标识，对应表内一条空标记链。首次创建排斥同名表。替换时先删除本机标记链，再删表重建，所有操作在同一事务中提交。标记不匹配会阻止覆盖。请勿在专用表内写入其他规则。
 
-超时未确认，即使 SSH 已断开，也会自动恢复上一版已确认的规则。首次部署或从停用状态试用新策略，超时只移除本次创建的专用表。重启时未确认的试用同样撤销。恢复失败会保留回退文件，由 systemd 重试，可从控制台查看 `journalctl -u 'geo-gate-guard-*'`。系统未运行或内核拒绝加载时无法保证按时恢复，仍应保留云控制台。
+本表只挂接本机 input，优先放行已建立、关联与回环流量。新连接按 TCP/UDP 端口进入对应链，匹配管理员白名单、规则白名单或所选地区即可通过本表。仅日志模式限速记录其他来源，拦截模式丢弃其他来源，包含未匹配的 IPv6 新访问。其他端口、转发到容器的流量不在控制范围内。云安全组、UFW、firewalld 仍可独立拒绝访问。
 
-用允许及不允许的来源分别新建连接。核对日志后，将目标规则改为「拦截」，重新上传，重复 `check`、`apply` 及新连接确认。日志模式每条规则限速每秒 5 条、突发 10 条。日志前缀包含规则 ID。
+`sudo geogate doctor` 只读检查环境、安装清单、定时器、快照、表归属和规则摘要。会尝试识别其他入站链、UFW 的 TCP/UDP 扩展和 firewalld 的端口条件。端口重叠是排查提示，不能推断所有接口、集合、路由及云安全组的最终效果。
 
-- 已建立或关联连接、回环优先放行。按 TCP/UDP 目标端口跳转到各自的链，全局与本规则 IPv4 白名单、所选地区均可通过。正式模式丢弃其余新访问，包括 IPv6。未列出的端口不受本表限制。其他防火墙和云安全组仍可拒绝。仅处理本机 input，容器转发路径不在范围内。
-- **整份策略停用或没有任何启用规则时，apply 会临时移除专用表，确认后同时停止更新。** 只关闭「自动更新」会保留规则，确认后停止自动刷新。更改网页或上传文件本身不会部署。
-- 等待确认期间拒绝叠加部署，跳过定时刷新。只有确认成功才发布新版本并同步定时器。未确认时使用 `rollback` 或 `restore` 会立即撤销试用。超时保护针对人工 `geoctl apply`，自动更新已批准的策略、恢复历史版本和旧单端口脚本不需要二次确认。
+## 维护
 
-## 3. 自动更新和恢复
-
-- 计划来自 `update.frequency` 和 `update.time`，按服务器本地时间每天或每周一运行。启用后生成 `geo-gate-update.timer`，使用 [Persistent=true](https://man7.org/linux/man-pages/man5/systemd.timer.5.html) 补执行关机期间错过的计划，调用 `geo-gate-update.service`。
-- `update` 只读取 `/var/lib/geo-gate` 内上次成功应用的策略副本。下载来源为 GitHub 或 Gitee 的当前 IPv4 明文库，`github-v2` 是固定的 v2.7.0 快照，通常不会变化。SHA-256 一致则跳过重载。校验可发现截断和缺口，不能证明地址归属准确。
-- 每次成功变更保存策略、原始库和规则批次。仅保留当前与上一成功版本。开机服务 `geo-gate-restore.service` 使用本地批次离线恢复。重新加载其他防火墙若清空了所有表，可手动执行 `restore`。更新或回滚会重置本表计数器。
-- 没有待确认策略时，`rollback` 恢复上一成功版本及其计划。若要长期固定某一地址库，需在策略中关闭更新后重新应用并确认。
-
-```bash
-sudo systemctl list-timers geo-gate-update.timer
-sudo journalctl -u geo-gate-update.service -n 50
-sudo /usr/local/sbin/geoctl status
-```
-
-按需选用以下维护命令，不要顺序执行。
-
-| 命令 | 作用 |
+| 命令 | 行为 |
 |---|---|
-| `sudo /usr/local/sbin/geoctl update` | 立即执行一次已启用的更新任务 |
-| `sudo /usr/local/sbin/geoctl restore` | 用当前本地快照重新加载规则 |
-| `sudo /usr/local/sbin/geoctl rollback` | 优先撤销试用，否则回到上一成功版本及更新计划 |
+| `sudo geogate update` | 使用已确认策略检查专用表并刷新 IP 库，数据未变时保留规则和计数器 |
+| `sudo geogate reconcile` | 离线检查完整性，仅重建意外丢失的专用表 |
+| `sudo geogate restore` | 离线加载当前已确认快照，试用期间撤销试用 |
+| `sudo geogate rollback` | 撤销试用，或恢复上一成功版本及其更新计划 |
+| `sudo geogate disable` | 移除专用表，停用地域过滤和 IP 库更新，保留策略 |
+| `sudo geogate enable` | 立即恢复最近确认的有效策略和计划，没有新的确认窗口 |
+| `sudo geogate uninstall` | 移除本机专用表、程序和 systemd 单元，保留停用状态及快照，重装后可 enable |
+| `sudo geogate uninstall --purge` | 卸载并永久删除本地数据，遇到未知文件提前中止 |
 
-## 4. 启停和卸载
+IP 库按服务器本地时间每天或每周一更新。每次成功发布保留当前与上一版数据。每分钟独立检查一次完整性。停用、待确认或未部署时跳过。表丢失后可能存在最长约一个检查周期或更长的空窗。运行中规则变化时只报错，不自动覆盖。校验对象为 `snapshot.json` 和内核运行中规则，`rules.nft` 与 `policy.json` 是审阅副本。停用或卸载前先确认原有防火墙的放行范围。
 
-先用 `sudo geoctl status` 查看策略。若有待确认版本，请先确认或执行 `sudo geoctl rollback`。根据目的选择一条命令。
+```bash
+systemctl list-timers 'geo-gate-*'
+sudo journalctl -u geo-gate-reconcile.service -u geo-gate-update.service -n 30
+```
 
-| 命令 | 操作 |
-|---|---|
-| `sudo geoctl disable` | 立即移除专用表、停止并删除更新定时器。保留版本，重启和更新任务都不会重新启用。 |
-| `sudo geoctl enable` | 立即从本机加载最近确认的有效策略并恢复定时器，不下载地址库，无确认窗口。若管理员出口已变更，请先修订白名单，使用 `apply` 试用新策略。 |
-| `sudo geoctl uninstall` | 清理本程序、专用表、命令入口与 systemd 单元。在 `/var/lib/geo-gate` 保留策略、IP 库和版本。重装后仍停用，执行 `enable` 可恢复。 |
-| `sudo geoctl uninstall --purge` | 卸载并永久删除上述本地数据。如发现未知数据文件会提前中止。 |
+## 研发与测试
 
-停用或卸载后，端口访问范围由系统原有防火墙和云安全组决定，请先确认它们的放行范围。卸载遇到归属不匹配的同名表会提示并保留该表。无需停止系统防火墙，也不要清空全局规则。
+从仓库根目录运行。前两条不改动系统防火墙。第三条在独立网络中验证真实 Netlink 事务，要求测试用网络为空。可指定绝对路径 `GEOGATE_TEST_DB` 使用真实全库。
 
-## 测试
+```bash
+go test ./...
+go vet ./...
+sudo unshare --net env GEOGATE_TEST_NETNS=yes go test -count=1 ./server -run TestNetlink
+```
 
-在根目录运行 `python3 -B -m unittest discover -s tests -v`。部署测试用临时目录与模拟系统调用，真实 nft 调用只使用 `-c -f`。安装了 nft 的 Linux 测试环境需具备只读校验所需权限。
+以下端到端测试只在启用 systemd、未安装 GeoGate 的一次性 WSL2 上运行。会实际安装、启停和卸载程序，并在隔离命名空间发起 TCP 和 UDP 请求。须按顺序执行，需要 Python 3、nft、iproute2、util-linux 和相应测试管理器。
 
-另可在支持 `systemd --user` 的 WSL 或 Linux 中以普通用户运行 `python3 -B -I tests/watchdog_wsl.py`。该测试启动临时用户级服务，向测试客户端自身发送 SIGHUP，真实等待 60 秒。网络操作全部替换为临时文件读写，不安装服务、不连接远程主机。
+```bash
+export GEOGATE_BINARY="$PWD/dist/geogate-linux-amd64"
+sudo --preserve-env=GEOGATE_BINARY unshare --net python3 -I -B -u tests/lifecycle_wsl.py --run
+sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private python3 -I -B -u tests/coexist_wsl.py ufw
+sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private python3 -I -B -u tests/coexist_wsl.py firewalld
+```
 
-仅在启用了 systemd 且未安装 GeoGate 的一次性 WSL2 实例中，可运行 `sudo unshare --net /usr/bin/python3 -I -B -u tests/lifecycle_wsl.py --run`。此测试会真实安装和卸载程序、操作 systemd，并在独立网络命名空间加载防火墙规则。逐步核对预置表和默认网络规则，覆盖停用、重装、保留数据、彻底卸载及同名冲突。常规单元测试不会触发此流程。
+firewalld 可附加 `--packages /绝对路径` 指向独立解包的 Ubuntu 测试依赖。测试使用独立 D-Bus 和临时配置。当前 WSL2 内核缺少 nftables IPv6 FIB，测试副本使用 `IPv6_rpfilter=no`。两种管理器分开验证，覆盖 IPv4 TCP/UDP。

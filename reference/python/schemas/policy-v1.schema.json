@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GeoGate policy v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version","name","enabled","whitelist","rules","update"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "name": { "$ref": "#/definitions/name" },
+    "enabled": { "type": "boolean" },
+    "whitelist": {
+      "type": "array", "maxItems": 1000,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["address","comment","enabled"],
+        "properties": {
+          "address": { "$ref": "#/definitions/address" },
+          "comment": { "type": "string", "maxLength": 120 },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
+    "rules": {
+      "type": "array", "maxItems": 200,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id","name","enabled","ports","protocols","regions","mode"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "name": { "$ref": "#/definitions/name" },
+          "enabled": { "type": "boolean" },
+          "ports": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$" }
+          },
+          "protocols": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true,
+            "items": { "enum": ["tcp","udp"] }
+          },
+          "mode": { "enum": ["enforce","log-only"] },
+          "allow_ips": { "type": "array", "uniqueItems": true, "maxItems": 100,
+            "items": { "$ref": "#/definitions/address" }
+          },
+          "regions": { "type": "array", "minItems": 1, "maxItems": 31, "items": {
+            "type": "object", "additionalProperties": false, "required": ["province"],
+            "properties": {
+              "province": { "$ref": "#/definitions/name" },
+              "cities": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "items": { "$ref": "#/definitions/name" }
+              },
+              "all_cities": { "const": true }
+            },
+            "oneOf": [
+              { "required": ["cities"], "properties": { "cities": {} } },
+              { "required": ["all_cities"], "properties": { "all_cities": {} } }
+            ]
+          }}
+        }
+      }
+    },
+    "update": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled","source","frequency","time"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "source": { "enum": ["github","gitee","github-v2"] },
+        "frequency": { "enum": ["daily","weekly"] },
+        "time": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+      }
+    }
+  },
+  "definitions": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
+    "address": { "type": "string", "minLength": 7, "maxLength": 18 }
+  }
+}

@@ -1,5 +1,6 @@
 """Build a guarded, single nft transaction for this installation's table."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -12,6 +13,13 @@ from .rules import CREATE, EMPTY, TABLE
 
 class ForeignTable(ValueError):
     pass
+
+
+def fingerprint():
+    """Numeric, stateless output excludes changing counters and object handles."""
+    result = subprocess.run(["nft", "-n", "-s", "list", "table", *TABLE.split()],
+                            check=True, stdout=subprocess.PIPE, timeout=15)
+    return hashlib.sha256(result.stdout).hexdigest()
 
 
 def owner(state):

@@ -14,11 +14,12 @@ SOURCE = Path(__file__).resolve().parents[1]
 BASE = Path("/opt/geo-gate")
 LINK = Path("/usr/local/sbin/geoctl")
 STAMP = Path("/var/lib/systemd/timers/stamp-geo-gate-update.timer")
-SERVICES = ("geo-gate-restore.service", "geo-gate-update.service")
+MONITOR = "geo-gate-reconcile.timer"
+SERVICES = ("geo-gate-restore.service", "geo-gate-update.service", "geo-gate-reconcile.service", MONITOR)
 FILES = ("geoctl", "extract_city_cidrs.py", "IP2REGION-LICENSE.txt",
          "server/regions.json", "server/AREA-LICENSE.txt",
          *(f"server/{part}.py" for part in (
-             "__init__", "__main__", "firewall", "guard", "installation", "policy", "rules", "runtime")),
+             "__init__", "__main__", "doctor", "firewall", "guard", "installation", "policy", "rules", "runtime")),
          *(f"server/systemd/{name}" for name in SERVICES))
 
 
@@ -69,6 +70,7 @@ def install():
             path.chmod(0o644)
         ctl("daemon-reload")
         ctl("enable", SERVICES[0])
+        ctl("enable", "--now", MONITOR)
         print("已安装，未加载防火墙规则。")
         if runtime.disabled():
             print("保留停用状态。可通过 geoctl enable 恢复最近已确认策略。")
@@ -78,13 +80,13 @@ def verify_purge():
     # Only remove directories and files that belong to GeoGate.
     for path in runtime.STATE.iterdir():
         if not path.is_symlink() and path.is_file() and path.name in (
-                "lock", "owner", "disabled", "versions.json"):
+                "lock", "owner", "disabled", "versions.json", "live.sha256"):
             continue
         require(not path.is_symlink() and path.is_dir() and
                 re.fullmatch("gen-[a-z0-9_]+", path.name), f"发现非 GeoGate 文件，取消清理：{path}")
         for child in path.iterdir():
             require(not child.is_symlink() and child.is_file() and child.name in ("policy.json", "rules.nft", "ipv4.txt",
-                    "fallback.nft", "watch.ready"), f"发现未知文件，取消清理：{child}")
+                    "rules.sha256", "fallback.nft", "watch.ready"), f"发现未知文件，取消清理：{child}")
 
 
 def uninstall(purge):
@@ -99,8 +101,8 @@ def uninstall(purge):
         print(f"跳过外部规则表：{exc}")
         runtime.set_timer("")
         write_atomic(runtime.STATE / "disabled", "disabled\n")
-    ctl("disable", "--now", SERVICES[0])
-    ctl("stop", SERVICES[1])
+    ctl("disable", "--now", SERVICES[0], MONITOR)
+    ctl("stop", SERVICES[1], SERVICES[2])
     for name in SERVICES:
         (runtime.TIMER.parent / name).unlink(missing_ok=True)
     ctl("daemon-reload")

@@ -31,6 +31,8 @@ def parser():
             p.add_argument("--output", required=True, type=Path, help="输出路径，如 preview.nft")
     for action, help_text in [
         ("status", "查看本机已部署版本"),
+        ("doctor", "只读诊断环境、服务、规则归属和冲突"),
+        ("reconcile", "离线检查完整性，仅自动恢复丢失的专用表"),
         ("disable", "停用地域限制和定时更新，保留策略与历史"),
         ("enable", "立即恢复最近已确认的规则及定时更新"),
         ("update", "按已确认的策略下载、验证、更新，可能更改防火墙"),
@@ -56,6 +58,9 @@ def main(argv=None):
             runtime.watch(argv[1])
             return 0
         args = parser().parse_args(argv)
+        if args.action == "doctor":
+            from .doctor import diagnose
+            return diagnose()
         if args.action == "status":
             record = guard.read(runtime.STATE)
             history = runtime.versions()
@@ -74,7 +79,7 @@ def main(argv=None):
                       "启用规则", len(active_rules(policy)), "数据源", policy["update"]["source"])
             return 0
         if args.action in ("apply", "confirm", "update", "restore", "rollback",
-                           "enable", "disable", "uninstall"):
+                           "enable", "disable", "uninstall", "reconcile"):
             require(sys.platform.startswith("linux"), "部署操作仅支持 Linux")
             runtime.deploy(args.action, getattr(args, "policy", None), getattr(args, "input", None),
                            getattr(args, "token", None), purge=getattr(args, "purge", False))

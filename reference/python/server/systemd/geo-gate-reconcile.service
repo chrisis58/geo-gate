@@ -1,0 +1,17 @@
+[Unit]
+Description=Verify GeoGate and restore a missing table from the approved snapshot
+After=geo-gate-restore.service
+ConditionPathExists=/var/lib/geo-gate/versions.json
+ConditionPathExists=!/var/lib/geo-gate/disabled
+ConditionPathExists=!/var/lib/geo-gate/pending.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/geoctl reconcile
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/geo-gate
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN

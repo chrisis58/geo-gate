@@ -15,14 +15,17 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from test_server import EXAMPLE, SAMPLE
+EXAMPLE = ROOT / "examples/policy.json"
+SAMPLE = (ROOT / "tests/full.txt").read_text()
+BINARY = Path(os.environ["GEOGATE_BINARY"]).resolve()
 
-CLI = Path("/usr/local/sbin/geoctl")
+CLI = Path("/usr/local/sbin/geogate")
 STATE = Path("/var/lib/geo-gate")
 BASE = Path("/opt/geo-gate")
 RESTORE = "geo-gate-restore.service"
 UPDATE = "geo-gate-update.service"
 TIMER = "geo-gate-update.timer"
+MONITOR = "geo-gate-reconcile.timer"
 UNITS = Path("/etc/systemd/system")
 STAMP = Path("/var/lib/systemd/timers/stamp-geo-gate-update.timer")
 TABLE = "inet geo_gate_filter"
@@ -57,7 +60,8 @@ def run(*cmd, data=None, fail=False):
 
 
 def clean(keep=False):
-    paths = [CLI, BASE, STAMP, *(UNITS / name for name in (RESTORE, UPDATE, TIMER)),
+    paths = [CLI, BASE, STAMP, *(UNITS / name for name in (RESTORE, UPDATE, TIMER, MONITOR,
+             "geo-gate-reconcile.service")), UNITS / "timers.target.wants" / MONITOR,
              UNITS / "multi-user.target.wants" / RESTORE, UNITS / "timers.target.wants" / TIMER]
     assert all(not os.path.lexists(p) for p in paths), paths
     assert STATE.exists() == keep
@@ -99,7 +103,7 @@ def exercise(directory):
         assert os.readlink(f"/proc/{pid}/ns/net") == os.readlink("/proc/self/ns/net")
         return token
 
-    installer = ["bash", ROOT / "server/install.sh"]
+    installer = [BINARY, "install"]
     policy = json.loads(EXAMPLE.read_text())
     policy["update"]["enabled"] = True
     future = time.localtime(time.time() + 6 * 3600)
@@ -115,6 +119,7 @@ def exercise(directory):
         run(*installer)
         run(*installer)
         run("systemctl", "is-enabled", RESTORE)
+        run("systemctl", "is-active", MONITOR)
         run(CLI, "check", *args)
         verify("install, reinstall and check")
         token = apply()
@@ -122,16 +127,56 @@ def exercise(directory):
         for action in ("enable", "disable", "uninstall"):
             assert "待确认" in run(CLI, action, fail=True)
         run(CLI, "confirm", token)
+        assert "运行中规则摘要一致" in run(CLI, "doctor")
         run("systemctl", "is-active", TIMER)
         live = run("nft", "-s", "list", "table", *TABLE.split())
         verify("confirm and activate timer", True)
         run(CLI, "restore")
         verify("atomic restore", True)
+        policy["rules"][0]["ports"] = ["48000-48100"]
+        upload.write_text(json.dumps(policy))
+        trial = apply()
+        record = json.loads((STATE / "state.json").read_text())["Pending"]
+        deadline = record["Deadline"] / 1e9
+        clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+        assert live != run("nft", "-s", "list", "table", *TABLE.split())
+        run(CLI, "confirm", token, fail=True)
+        run(CLI, "update")
+        run(CLI, "reconcile")
+        while clock() < deadline + 7 and json.loads((STATE / "state.json").read_text())["Pending"]:
+            time.sleep(.04)
+        elapsed = 60 + clock() - deadline
+        assert 60 <= elapsed < 67
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        run(CLI, "confirm", trial, fail=True)
+        verify(f"autonomous rollback after {elapsed:.3f}s", True)
+        trial = apply()
+        run(CLI, "confirm", trial)
+        run(CLI, "rollback")
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        verify("manual rollback", True)
+        # Pause only our timer while deliberately injecting faults.
+        run("systemctl", "stop", MONITOR)
+        run("nft", "add", "chain", *TABLE.split(), "drift")
+        assert "运行中规则已变化" in run(CLI, "doctor", fail=True)
+        assert "已变化" in run(CLI, "reconcile", fail=True)
+        run("nft", "list", "chain", *TABLE.split(), "drift")
+        run(CLI, "restore")
+        run("nft", "delete", "table", *TABLE.split())
+        assert "专用表丢失" in run(CLI, "doctor", fail=True)
+        run("systemctl", "start", MONITOR)
+        deadline = time.monotonic() + 75
+        while TABLE not in run("nft", "list", "tables") and time.monotonic() < deadline:
+            time.sleep(.25)
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        run(CLI, "doctor")
+        verify("real timer repairs only missing table", True)
         run(CLI, "disable")
         run(CLI, "disable")
         assert not (UNITS / TIMER).exists()
         assert "停用" in run(CLI, "status")
         run("systemctl", "start", UPDATE)
+        run("systemctl", "start", "geo-gate-reconcile.service")
         run("systemctl", "restart", RESTORE)
         verify("disable twice, real update and boot restore while disabled")
         apply()
@@ -142,10 +187,10 @@ def exercise(directory):
         run("systemctl", "is-active", TIMER)
         assert live == run("nft", "-s", "list", "table", *TABLE.split())
         verify("offline enable twice and restore timer", True)
-        saved = (STATE / "versions.json").read_bytes()
+        saved = json.loads((STATE / "state.json").read_text())["Current"]
         run(CLI, "uninstall")
         clean(keep=True)
-        assert (STATE / "versions.json").read_bytes() == saved
+        assert json.loads((STATE / "state.json").read_text())["Current"] == saved
         assert (STATE / token / "ipv4.txt").read_bytes() == db.read_bytes()
         verify("uninstall with data retained")
         run(*installer)
@@ -196,8 +241,8 @@ def exercise(directory):
             assert "归属" in run(*installer, fail=True)
             print("PASS standalone replacement and mutual exclusion")
     finally:
-        if CLI.is_symlink() and CLI.resolve() == BASE / "geoctl":
-            if (STATE / "pending.json").exists():
+        if CLI.is_file() and CLI.read_bytes() == BINARY.read_bytes():
+            if json.loads((STATE / "state.json").read_text()).get("Pending"):
                 run(CLI, "rollback")
             run(CLI, "uninstall", "--purge")
         conf.unlink(missing_ok=True)

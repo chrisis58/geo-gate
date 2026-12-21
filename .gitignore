@@ -13,3 +13,7 @@ __pycache__/
 /backups/
 *.log
 *.zip
+
+/dist/
+/geogate
+/*.test

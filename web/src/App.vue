@@ -690,7 +690,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="!state.update.time" class="form-error">请补全更新时间。</p>
             <div class="note">
-              <Clock3 />服务器在 geoctl confirm 确认成功后同步定时计划。网页不会连接服务器。
+              <Clock3 />服务器在 geogate confirm 确认成功后同步定时计划。网页不会连接服务器。
             </div>
           </div>
         </section>
@@ -888,7 +888,7 @@ onBeforeUnmount(() => {
             3.
             已确认的编辑自动保存在当前浏览器，重新打开时恢复上次选中的策略。导出只包含当前策略。更换设备或清理浏览器数据前请分别备份。
           </p>
-          <p class="note"><Info />上传后先用 geoctl check 检查。运行 geoctl apply 后，请在 60 秒内执行输出的确认命令，超时未确认将自动回滚。</p>
+          <p class="note"><Info />上传后先用 geogate check 检查。运行 geogate apply 后，请在 60 秒内执行输出的确认命令，超时未确认将自动回滚。</p>
         </div>
       </template>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>

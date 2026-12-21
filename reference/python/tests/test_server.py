@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from server import runtime, guard, firewall
+from server import runtime, guard, firewall, doctor
 from server.__main__ import main
 from server.policy import load_policy, validate
 from server.rules import render, CREATE, EMPTY
@@ -94,6 +94,34 @@ class Validation(Fixture):
 
 
 class Compiler(Fixture):
+    def test_doctor_follows_jumps_ignoring_unrelated_and_forward_rules(self):
+        def chain(name, hook=None):
+            return {"chain": dict(family="inet", table="firewalld", name=name, hook=hook, prio=10)}
+
+        def rule(name, expr):
+            return {"rule": dict(family="inet", table="firewalld", chain=name, expr=[expr])}
+
+        def port(number):
+            return {"match": {"left": {"payload": {"protocol": "tcp", "field": "dport"}},
+                              "right": number}}
+        data = [chain("in", "input"), chain("out", "forward"), chain("zone"),
+                rule("in", {"jump": {"target": "zone"}}), rule("zone", port({"range": [8079, 8081]})),
+                rule("out", port(8443)), rule("zone", port(1234))]
+        with redirect_stdout(io.StringIO()) as out:
+            doctor.inspect_input(data, self.p)
+        self.assertIn("firewalld", out.getvalue())
+        self.assertIn("8079-8081", out.getvalue())
+        self.assertNotIn("8443", out.getvalue())
+        self.assertNotIn("1234", out.getvalue())
+
+    def test_doctor_ufw_multiport_and_range(self):
+        with patch.object(doctor, "command", return_value="-A ufw-user-input -p tcp --dports 22,8000:8100 -j DROP"), \
+                redirect_stdout(io.StringIO()) as out:
+            doctor.ufw_ports("ufw-user-input", {"tcp": [(8080, 8080)]})
+        self.assertIn("8000:8100", out.getvalue())
+        self.assertIn("DROP", out.getvalue())
+        self.assertNotIn("22", out.getvalue())
+
     def test_foreign_table_never_overwritten(self):
         snapshot = render(self.p, self.db)[0]
         with patch.object(firewall, "exists", return_value=True), \
@@ -212,6 +240,7 @@ class SimulatedDeployment(Fixture):
             (guard, "launch", {}), (guard, "boot", {"return_value": "boot-one"}),
             (guard, "now", {"return_value": 1000.0}),
             (firewall, "owned", {"return_value": True}),
+            (firewall, "fingerprint", {"return_value": "same"}),
             (firewall, "transaction", {}),
             (runtime.os, "umask", {}),
             (runtime.subprocess, "run", {"side_effect": AssertionError("real command forbidden")}),
@@ -221,6 +250,7 @@ class SimulatedDeployment(Fixture):
             m = patch.object(obj, attr, **kwargs)
             m.start()
             self.addCleanup(m.stop)
+        (self.root / "live.sha256").write_text("same")
         self.approve()
         self.first = runtime.versions()[0]
 
@@ -334,6 +364,42 @@ class SimulatedDeployment(Fixture):
         runtime.fetch.assert_not_called()
         self.assertEqual(runtime.versions(), [self.first])
 
+    def test_reconcile_is_offline_and_only_restores_missing_table(self):
+        runtime.activate.reset_mock()
+        runtime.deploy("reconcile")
+        runtime.activate.assert_not_called()
+        firewall.owned.return_value = False
+        runtime.deploy("reconcile")
+        runtime.activate.assert_called_once_with(self.first / "rules.nft")
+        runtime.fetch.assert_not_called()
+        runtime.deploy("update")
+        self.assertEqual(runtime.activate.call_count, 2)
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_reconcile_skips_pending_disabled_and_unconfigured(self):
+        self.start()
+        runtime.activate.reset_mock()
+        runtime.deploy("reconcile")
+        runtime.activate.assert_not_called()
+        runtime.deploy("rollback")
+        runtime.deploy("disable")
+        firewall.owned.return_value = False
+        runtime.activate.reset_mock()
+        runtime.deploy("reconcile")
+        (self.root / "disabled").unlink()
+        (self.root / "versions.json").unlink()
+        runtime.deploy("reconcile")
+        runtime.activate.assert_not_called()
+
+    def test_reconcile_rejects_drift_and_damaged_snapshot(self):
+        runtime.activate.reset_mock()
+        firewall.fingerprint.return_value = "changed"
+        self.assertRaisesRegex(ValueError, "已变化", runtime.deploy, "reconcile")
+        firewall.owned.return_value = False
+        (self.first / "rules.nft").write_text("bad")
+        self.assertRaisesRegex(ValueError, "校验失败", runtime.deploy, "reconcile")
+        runtime.activate.assert_not_called()
+
     def test_disabled_trial_fallback_and_pending_protection(self):
         runtime.deploy("disable")
         token = self.start()
@@ -358,7 +424,7 @@ class SimulatedDeployment(Fixture):
 
     def test_conflict_blocks_even_with_history(self):
         firewall.owned.side_effect = firewall.ForeignTable("conflict")
-        for action in ("disable", "enable", "update"):
+        for action in ("disable", "enable", "update", "reconcile"):
             self.assertRaises(firewall.ForeignTable, runtime.deploy, action)
         self.assertRaises(firewall.ForeignTable, self.start)
         firewall.transaction.assert_not_called()
