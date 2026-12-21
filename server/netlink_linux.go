@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -64,16 +64,16 @@ func owned(c *nft.Conn, owner string) (bool, error) {
 
 func boundaries(ranges []Span) []nft.SetElement {
 	var vals []nft.SetElement
-	add := func(x uint32, end bool) {
-		vals = append(vals, nft.SetElement{Key: binaryutil.BigEndian.PutUint32(x), IntervalEnd: end})
+	add := func(x netip.Addr, end bool) {
+		vals = append(vals, nft.SetElement{Key: x.AsSlice(), IntervalEnd: end})
 	}
-	if ranges[0].Lo != 0 {
-		add(0, true)
+	if !ranges[0].Lo.IsUnspecified() {
+		add(familyOf(ranges[0].Lo).zero(), true)
 	}
 	for _, r := range ranges {
 		add(r.Lo, false)
-		if r.Hi < math.MaxUint32 {
-			add(r.Hi+1, true)
+		if next := r.Hi.Next(); next.IsValid() {
+			add(next, true)
 		}
 	}
 	return vals
@@ -110,6 +110,9 @@ func queue(c *nft.Conn, p plan, owner string, present bool) error {
 	sets := map[string]*nft.Set{}
 	for i, s := range p.Sets {
 		set := &nft.Set{Table: table, Name: s.Name, ID: uint32(i + 1), KeyType: nft.TypeIPAddr, Interval: true, AutoMerge: true}
+		if s.Ranges[0].Lo.Is6() {
+			set.KeyType = nft.TypeIP6Addr
+		}
 		if err := c.AddSet(set, nil); err != nil {
 			return err
 		}
@@ -139,8 +142,12 @@ func queue(c *nft.Conn, p plan, owner string, present bool) error {
 			if s == nil {
 				return fmt.Errorf("缺失地址集合 %s", name)
 			}
-			add(gate, meta(expr.MetaKeyNFPROTO), equal([]byte{unix.NFPROTO_IPV4}),
-				payload(expr.PayloadBaseNetworkHeader, 12, 4),
+			proto, offset := byte(unix.NFPROTO_IPV4), uint32(12)
+			if s.KeyType == nft.TypeIP6Addr {
+				proto, offset = unix.NFPROTO_IPV6, 8
+			}
+			add(gate, meta(expr.MetaKeyNFPROTO), equal([]byte{proto}),
+				payload(expr.PayloadBaseNetworkHeader, offset, s.KeyType.Bytes),
 				&expr.Lookup{SourceRegister: 1, SetName: name, SetID: s.ID}, accept())
 		}
 		if g.Mode == "enforce" {

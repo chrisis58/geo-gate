@@ -20,6 +20,7 @@ export type Rule = {
 export type Entry = { address: string; comment: string; enabled: boolean }
 export interface Policy {
   schema_version: 1
+  ip_stack?: 'ipv4' | 'ipv6' | 'dual'
   name: string
   enabled: boolean
   rules: Rule[]
@@ -31,11 +32,12 @@ export interface Policy {
     time: string
   }
 }
-export const sample = example as Policy
+export const sample: Policy = { ...(example as Policy), ip_stack: 'dual' }
 export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x))
 export function emptyPolicy(): Policy {
   return {
     schema_version: 1,
+    ip_stack: 'dual',
     name: '新建策略',
     enabled: true,
     rules: [],
@@ -70,42 +72,65 @@ function explain(e: ErrorObject): string {
   return at + ' 格式不符合策略规范 v1'
 }
 
-// IPv4 的网络前缀必须对齐。单 IP 与同一地址的 /32 视为重复。
-function normalized(ip: string) {
-  const [addr, mask = '32', ...extra] = ip.split('/')
+function ipv4(addr: string) {
   const parts = addr.split('.')
-  if (
-    extra.length ||
-    !/^([1-9]|[12]\d|3[0-2])$/.test(mask) ||
-    parts.length !== 4 ||
-    parts.some((n) => !/^(0|[1-9]\d{0,2})$/.test(n) || +n > 255)
-  )
-    return
-  const value = parts.reduce((a, n) => a * 256 + Number(n), 0)
-  if (value % 2 ** (32 - Number(mask))) return
-  return addr + '/' + mask
+  if (parts.length !== 4 || parts.some((n) => !/^(0|[1-9]\d{0,2})$/.test(n) || +n > 255)) return
+  return parts.reduce((a, n) => a * 256n + BigInt(n), 0n)
 }
+
+function ipv6(addr: string) {
+  if (addr.includes('.')) {
+    const pos = addr.lastIndexOf(':') + 1
+    const tail = ipv4(addr.slice(pos))
+    if (tail === undefined) return
+    addr = addr.slice(0, pos) + (tail >> 16n).toString(16) + ':' + (tail & 65535n).toString(16)
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return
+  const parts = (s: string) => (s ? s.split(':') : [])
+  const left = parts(halves[0]),
+    right = parts(halves[1])
+  const zeros = 8 - left.length - right.length
+  if (halves.length === 2 ? zeros < 1 : zeros !== 0) return
+  const words = [...left, ...Array<string>(zeros).fill('0'), ...right]
+  if (words.some((n) => !/^[a-f0-9]{1,4}$/i.test(n))) return
+  const n = words.reduce((a, w) => (a << 16n) + BigInt('0x' + w), 0n)
+  if (n >> 32n !== 0xffffn) return n
+}
+
 function checkAddresses(items: string[], label: string) {
   const seen = new Set<string>()
+  const spans: Record<number, [bigint, bigint][]> = { 32: [], 128: [] }
   for (const ip of items) {
-    const key = normalized(ip)
-    if (!key) return label + '：请填写有效 IPv4 或对齐的 CIDR，禁止 /0（' + ip + '）'
+    const [addr, mask, ...extra] = ip.split('/')
+    const bits = addr.includes(':') ? 128 : 32
+    const start = bits === 128 ? ipv6(addr) : ipv4(addr)
+    const prefix = Number(mask ?? bits)
+    const invalid = label + '：请填写有效 IPv4、IPv6 地址或对齐的 CIDR，禁止 /0（' + ip + '）'
+    if (
+      start === undefined ||
+      extra.length ||
+      ip.trim() !== ip ||
+      (mask !== undefined && !/^[1-9]\d{0,2}$/.test(mask)) ||
+      prefix > bits
+    )
+      return invalid
+    const size = 1n << BigInt(bits - prefix)
+    if (start % size !== 0n) return invalid
+    const key = [bits, start, prefix].join('/')
     if (seen.has(key)) return label + '：重复地址 ' + ip
     seen.add(key)
+    spans[bits].push([start, start + size])
   }
-  // 两个 /1 及其他组合也不能拼成覆盖整个 IPv4 的白名单。
-  let end = 0
-  const spans = [...seen]
-    .map((cidr) => {
-      const [ip, mask] = cidr.split('/')
-      return [ip.split('.').reduce((a, n) => a * 256 + Number(n), 0), 2 ** (32 - Number(mask))]
-    })
-    .sort((a, b) => a[0] - b[0])
-  for (const [start, len] of spans) {
-    if (start > end) break
-    end = Math.max(end, start + len)
+  for (const bits of [32, 128]) {
+    let end = 0n
+    for (const [lo, hi] of spans[bits].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      if (lo > end) break
+      if (hi > end) end = hi
+    }
+    if (end === 1n << BigInt(bits))
+      return label + '：不能放行整个 ' + (bits === 32 ? 'IPv4' : 'IPv6') + ' 地址空间'
   }
-  if (end === 2 ** 32) return label + '：不能放行整个 IPv4 地址空间'
 }
 type Interval = { lo: number; hi: number; rule: Rule }
 function interval(port: string) {
@@ -115,6 +140,8 @@ function interval(port: string) {
 export function validate(value: unknown): string[] {
   if (!shape(value)) return [explain(shape.errors![0])]
   const errors: string[] = []
+  if (value.update.source === 'github-v2' && (value.ip_stack ?? 'ipv4') !== 'ipv4')
+    errors.push('固定快照仅支持 IPv4，请选择 GitHub 或 Gitee 最新库')
   const ids = new Set()
   const ranges: Record<Protocol, Interval[]> = { tcp: [], udp: [] }
   const global = value.whitelist.filter((e) => e.enabled).map((e) => e.address)
@@ -169,7 +196,11 @@ export function warnings(p: Policy) {
   if (!p.enabled) notes.push('整份策略已停用。')
   if (!active.length) notes.push('没有启用的访问规则。')
   if (!p.whitelist.some((e) => e.enabled)) notes.push('未启用全局白名单，请确认管理员可从其他途径访问。')
-  if (p.whitelist.some((e) => e.enabled && /^(192\.0\.2|198\.51\.100|203\.0\.113)\./.test(e.address)))
+  if (
+    p.whitelist.some(
+      (e) => e.enabled && /^(?:(192\.0\.2|198\.51\.100|203\.0\.113)\.|2001:0?db8:)/i.test(e.address),
+    )
+  )
     notes.push('白名单含文档示例地址，部署前请替换为实际公网出口。')
   if (
     active.some(

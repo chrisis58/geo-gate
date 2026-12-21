@@ -14,8 +14,9 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lifecycle_wsl import CLI, BINARY, STATE, EXAMPLE, SAMPLE, TABLE, clean, digest
+from lifecycle_wsl import CLI, BINARY, STATE, DB6, EXAMPLE, SAMPLE, TABLE, clean, digest
 
+NET6 = "2001:db8:1::"
 HOST = "192.0.2.1"
 ALLOWED, OTHER = "192.0.2.2", "192.0.2.3"
 OPEN, CLOSED = 45881, 45882
@@ -114,24 +115,28 @@ def network(stack):
     run("ip", "link", "add", "ggsrv", "type", "veth", "peer", "name", "ggclient")
     run("ip", "link", "set", "ggclient", "netns", str(peer.pid))
     run("ip", "addr", "add", HOST + "/24", "dev", "ggsrv")
+    run("ip", "-6", "addr", "add", NET6 + "1/64", "dev", "ggsrv", "nodad")
     run("ip", "link", "set", "ggsrv", "up")
+    for i in range(2, 8):
+        run(*prefix, "ip", "-6", "addr", "add", NET6 + str(i) + "/64", "dev", "ggclient", "nodad")
     for host in (ALLOWED, OTHER, "192.0.2.4", "192.0.2.5", "192.0.2.6"):
         run(*prefix, "ip", "addr", "add", host + "/24", "dev", "ggclient")
     run(*prefix, "ip", "link", "set", "ggclient", "up")
-    for port in (OPEN, CLOSED):
-        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-            sock = socket.socket(socket.AF_INET, kind)
-            sock.bind((HOST, port))
-            if kind == socket.SOCK_STREAM:
-                sock.listen()
-            threading.Thread(target=listen, args=(sock,), daemon=True).start()
+    for host, family in ((HOST, socket.AF_INET), (NET6 + "1", socket.AF_INET6)):
+        for port in (OPEN, CLOSED):
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                sock = socket.socket(family, kind)
+                sock.bind((host, port))
+                if kind == socket.SOCK_STREAM:
+                    sock.listen()
+                threading.Thread(target=listen, args=(sock,), daemon=True).start()
 
     def probe(ip, port, ok):
         result = run(*prefix, sys.executable, "-I", "-c", """
 import socket, sys
 src, host, port = sys.argv[1:]
 for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-    with socket.socket(socket.AF_INET, kind) as sock:
+    with socket.socket(socket.AF_INET6 if ":" in src else socket.AF_INET, kind) as sock:
         sock.settimeout(.5)
         sock.bind((src, 0))
         try:
@@ -146,7 +151,7 @@ for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
             if exc.errno not in (13, 113):
                 raise
             print("blocked")
-""", ip, HOST, str(port))
+""", ip, NET6 + "1" if ":" in ip else HOST, str(port))
         print(ip, port, "TCP/UDP", *result.split())
         assert result.split() == (["pass"] if ok else ["blocked"]) * 2
     return probe
@@ -163,9 +168,12 @@ def foreign_rules():
 def exercise(stack, args):
     probe = network(stack)
     probe(ALLOWED, CLOSED, True)
+    probe(NET6 + "2", CLOSED, True)
     reload_cmd = ufw() if args.manager == "ufw" else firewalld(stack, args.packages)
     probe(OTHER, OPEN, True)
     probe(ALLOWED, CLOSED, False)
+    probe(NET6 + "3", OPEN, True)
+    probe(NET6 + "2", CLOSED, False)
     before = foreign_rules()
     run(CLI, "enable")
     assert before == foreign_rules()
@@ -184,6 +192,10 @@ def exercise(stack, args):
     probe(OTHER, OPEN, False)
     probe(ALLOWED, CLOSED, False)
     assert before == foreign_rules()
+    # Global allow, reserved, first/last city IP, unknown city, rule-only allow.
+    for host, ok in [(2, True), (3, False), (4, True), (5, True), (6, False), (7, True)]:
+        probe(NET6 + str(host), OPEN, ok)
+    probe(NET6 + "2", CLOSED, False)
     run(*reload_cmd)
     print("after manager reload, GeoGate present:", TABLE in run("nft", "list", "tables"))
     reloaded = foreign_rules()
@@ -191,11 +203,16 @@ def exercise(stack, args):
     probe(ALLOWED, OPEN, True)
     probe(OTHER, OPEN, False)
     probe(ALLOWED, CLOSED, False)
+    probe(NET6 + "4", OPEN, True)
+    probe(NET6 + "3", OPEN, False)
     run("nft", "delete", "table", *TABLE.split())
     run(CLI, "reconcile")
     assert reloaded == foreign_rules()
     probe(OTHER, OPEN, False)
+    probe(NET6 + "3", OPEN, False)
     run(CLI, "disable")
+    probe(NET6 + "3", OPEN, True)
+    probe(NET6 + "2", CLOSED, False)
     assert reloaded == foreign_rules()
     probe(OTHER, OPEN, True)
     probe(ALLOWED, CLOSED, False)
@@ -231,6 +248,9 @@ if __name__ == "__main__":
                 policy["rules"] = policy["rules"][:1]
                 policy["rules"][0].update(protocols=["tcp", "udp"], ports=[f"{OPEN}-{CLOSED}"], mode="enforce")
                 policy["whitelist"] = [dict(address=ALLOWED, enabled=True, comment="")]
+                policy["ip_stack"] = "dual"
+                policy["whitelist"].append(dict(address=NET6 + "2", enabled=True, comment=""))
+                policy["rules"][0]["allow_ips"] = [NET6 + "7/128"]
                 policy["update"]["enabled"] = False
                 db = Path(tmp) / "ips"
                 db.write_text(SAMPLE.replace("1.1.12.0|255.255.255.255",
@@ -239,7 +259,7 @@ if __name__ == "__main__":
                     "192.0.2.6|255.255.255.255"))
                 upload = Path(tmp) / "policy.json"
                 upload.write_text(json.dumps(policy))
-                token = run(CLI, "apply", "--policy", upload, "--input", db).split()[-1]
+                token = run(CLI, "apply", "--policy", upload, "--input", db, "--input-v6", DB6).split()[-1]
                 run(CLI, "confirm", token)
                 run(CLI, "disable")
             sp.run(["unshare", "--mount", "--propagation", "private", sys.executable,

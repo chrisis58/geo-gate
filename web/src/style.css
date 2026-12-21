@@ -438,6 +438,74 @@ dialog footer {
   color: #12223c;
   font-variant-numeric: tabular-nums;
 }
+.stack-picker {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 21px;
+  border-bottom: 1px solid var(--line);
+}
+.stack-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.stack-label svg {
+  color: var(--blue);
+  width: 17px;
+}
+.stack-options {
+  display: flex;
+  background: #f0f4fa;
+  border-radius: 7px;
+  padding: 3px;
+}
+.stack-options button {
+  font-size: 13px;
+  color: #51647f;
+  min-width: 60px;
+  padding: 6px 10px;
+  border-radius: 5px;
+}
+.stack-options button[aria-pressed='true'] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 4px #1d3f7421;
+  font-weight: 600;
+}
+.stack-options button:disabled {
+  opacity: 0.5;
+}
+.stack-picker > span,
+.stack-summary {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.stack-summary {
+  margin: 0 0 18px;
+}
+.port.ip-address {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@media (max-width: 840px) {
+  .stack-picker {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 16px;
+  }
+  .stack-picker > span {
+    width: 100%;
+  }
+  .stack-options button {
+    min-width: 50px;
+    padding: 6px 8px;
+  }
+}
 .listing {
   overflow: hidden;
 }

@@ -64,6 +64,11 @@ import {
   fileLimit,
 } from './policy'
 
+const stacks = [
+  { value: 'dual', label: '双栈' },
+  { value: 'ipv4', label: 'IPv4' },
+  { value: 'ipv6', label: 'IPv6' },
+] as const
 const nav = [
   {
     key: 'rule',
@@ -75,7 +80,7 @@ const nav = [
     key: 'ip',
     name: '全局白名单',
     icon: ShieldCheck,
-    detail: '以下 IPv4 地址或网段可访问所有受控端口，不受地区限制。',
+    detail: '以下 IPv4、IPv6 地址或网段可访问所有受控端口，不受地区限制。',
   },
   {
     key: 'update',
@@ -502,6 +507,32 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section v-if="current !== 'update'" class="card listing">
+          <div v-if="current === 'rule'" class="stack-picker">
+            <div class="stack-label"><Network />地域匹配</div>
+            <div class="stack-options" role="group" aria-label="地域匹配协议栈">
+              <button
+                v-for="item in stacks"
+                :key="item.value"
+                :aria-pressed="(state.ip_stack ?? 'ipv4') === item.value"
+                :disabled="state.update.source === 'github-v2' && item.value !== 'ipv4'"
+                @click="state.ip_stack = item.value"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+            <span v-if="state.update.source === 'github-v2'"
+              >固定快照仅支持 IPv4。请先在更新设置中切换至最新库。</span
+            >
+            <span v-else-if="state.ip_stack === 'dual'"
+              >IPv4 和 IPv6 分别匹配地区，归属不明的地址需列入白名单才能通过拦截规则。</span
+            >
+            <span v-else
+              >拦截模式下，{{
+                state.ip_stack === 'ipv6' ? 'IPv4' : 'IPv6'
+              }}
+              新连接仅允许白名单访问。</span
+            >
+          </div>
           <div class="toolbar">
             <button class="btn primary" @click="edit()">
               <Plus />{{ current === 'rule' ? '添加规则' : '添加地址' }}
@@ -538,7 +569,7 @@ onBeforeUnmount(() => {
                     <th>执行模式</th></template
                   >
                   <template v-else
-                    ><th>IPv4 地址 / CIDR</th>
+                    ><th>IP 地址 / CIDR</th>
                     <th>备注</th></template
                   >
                   <th>启用</th>
@@ -584,7 +615,7 @@ onBeforeUnmount(() => {
                   </template>
                   <template v-else
                     ><td>
-                      <span class="port">{{ row.address }}</span>
+                      <span class="port ip-address" :title="row.address">{{ row.address }}</span>
                     </td>
                     <td>{{ row.comment || '—' }}</td></template
                   >
@@ -661,6 +692,15 @@ onBeforeUnmount(() => {
         </section>
         <section v-else class="card settings">
           <h2><RefreshCw />IP 数据库更新</h2>
+          <p class="stack-summary">
+            {{
+              state.ip_stack === 'dual'
+                ? 'IPv4 和 IPv6 库全部校验通过后一起生效。'
+                : state.ip_stack === 'ipv6'
+                  ? '仅更新 IPv6 库。'
+                  : '仅更新 IPv4 库。'
+            }}可在访问规则中切换地域匹配协议栈。
+          </p>
           <div class="fields">
             <label class="inline"
               ><input type="checkbox" v-model="state.update.enabled" />启用定时更新</label
@@ -669,7 +709,9 @@ onBeforeUnmount(() => {
               >数据来源<select v-model="state.update.source">
                 <option value="github">GitHub · ip2region</option>
                 <option value="gitee">Gitee · ip2region</option>
-                <option value="github-v2">GitHub · v2.7.0 固定快照</option>
+                <option value="github-v2" :disabled="(state.ip_stack ?? 'ipv4') !== 'ipv4'">
+                  GitHub · v2.7.0 固定快照（仅 IPv4）
+                </option>
               </select></label
             >
             <div class="pair">
@@ -888,7 +930,10 @@ onBeforeUnmount(() => {
             3.
             已确认的编辑自动保存在当前浏览器，重新打开时恢复上次选中的策略。导出只包含当前策略。更换设备或清理浏览器数据前请分别备份。
           </p>
-          <p class="note"><Info />上传后先用 geogate check 检查。运行 geogate apply 后，请在 60 秒内执行输出的确认命令，超时未确认将自动回滚。</p>
+          <p class="note">
+            <Info />上传后先用 geogate check 检查。运行 geogate apply 后，请在 60
+            秒内执行输出的确认命令，超时未确认将自动回滚。
+          </p>
         </div>
       </template>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>

@@ -16,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 EXAMPLE = ROOT / "examples/policy.json"
+DB6 = ROOT / "tests/full6.txt"
 SAMPLE = (ROOT / "tests/full.txt").read_text()
 BINARY = Path(os.environ["GEOGATE_BINARY"]).resolve()
 
@@ -105,6 +106,7 @@ def exercise(directory):
 
     installer = [BINARY, "install"]
     policy = json.loads(EXAMPLE.read_text())
+    policy["ip_stack"] = "dual"
     policy["update"]["enabled"] = True
     future = time.localtime(time.time() + 6 * 3600)
     policy["update"]["time"] = time.strftime("%H:%M", future)
@@ -112,7 +114,7 @@ def exercise(directory):
     db.write_text(SAMPLE)
     upload = directory / "policy.json"
     upload.write_text(json.dumps(policy))
-    args = ["--policy", upload, "--input", db]
+    args = ["--policy", upload, "--input", db, "--input-v6", DB6]
     foreign = f"table {TABLE} {{ chain external {{ tcp dport 82 drop; }}; }}\n"
     try:
         run("systemctl", "daemon-reload")
@@ -130,7 +132,15 @@ def exercise(directory):
         assert "运行中规则摘要一致" in run(CLI, "doctor")
         run("systemctl", "is-active", TIMER)
         live = run("nft", "-s", "list", "table", *TABLE.split())
-        verify("confirm and activate timer", True)
+        assert "ip6 saddr" in live and "ip saddr" in live
+        state = (STATE / "state.json").read_bytes()
+        broken = directory / "truncated.txt"
+        broken.write_text(DB6.read_text().splitlines()[0])
+        assert "IPv6" in run(CLI, "apply", *args[:-1], broken, fail=True)
+        assert "IPv4" in run(CLI, "apply", *args[:3], broken, *args[4:], fail=True)
+        assert state == (STATE / "state.json").read_bytes()
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        verify("dual-stack timer and rejection of either broken database", True)
         run(CLI, "restore")
         verify("atomic restore", True)
         policy["rules"][0]["ports"] = ["48000-48100"]
@@ -155,6 +165,15 @@ def exercise(directory):
         run(CLI, "rollback")
         assert live == run("nft", "-s", "list", "table", *TABLE.split())
         verify("manual rollback", True)
+        single6 = dict(policy, ip_stack="ipv6", whitelist=[])
+        upload.write_text(json.dumps(single6))
+        run(CLI, "apply", "--policy", upload, "--input-v6", DB6)
+        active6 = run("nft", "-s", "list", "table", *TABLE.split())
+        assert "ip6 saddr" in active6 and "ip saddr" not in active6
+        run(CLI, "rollback")
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        upload.write_text(json.dumps(policy))
+        verify("IPv6 only and recovery of both families", True)
         # Pause only our timer while deliberately injecting faults.
         run("systemctl", "stop", MONITOR)
         run("nft", "add", "chain", *TABLE.split(), "drift")
@@ -192,6 +211,7 @@ def exercise(directory):
         clean(keep=True)
         assert json.loads((STATE / "state.json").read_text())["Current"] == saved
         assert (STATE / token / "ipv4.txt").read_bytes() == db.read_bytes()
+        assert (STATE / token / "ipv6.txt").read_bytes() == DB6.read_bytes()
         verify("uninstall with data retained")
         run(*installer)
         run("systemctl", "restart", RESTORE)

@@ -55,7 +55,7 @@ function save() {
   } else {
     ip.value.address = ip.value.address.trim()
     if (!ip.value.address) {
-      error.value = '请输入 IPv4 或 CIDR'
+      error.value = '请输入 IPv4 / IPv6 或 CIDR'
       return
     }
     if (old) next.whitelist[props.index] = ip.value
@@ -97,7 +97,7 @@ function save() {
           </select></label
         >
         <label
-          >规则白名单（可选）<input v-model="extra" placeholder="IPv4 / CIDR，多个用逗号分隔"
+          >规则白名单（可选）<input v-model="extra" placeholder="IPv4 / IPv6 / CIDR，多个用逗号分隔"
         /></label>
       </div>
       <label class="inline"
@@ -108,10 +108,10 @@ function save() {
     </div>
     <div v-else class="fields">
       <label
-        >IPv4 地址或 CIDR<input
+        >IPv4 / IPv6 地址或 CIDR<input
           autofocus
           v-model="ip.address"
-          placeholder="例如：192.0.2.10 或 192.0.2.0/24"
+          placeholder="例如：192.0.2.10 或 2001:db8::/64"
       /></label>
       <label
         >备注（可选）<input maxlength="120" v-model="ip.comment" placeholder="例如：办公网络"

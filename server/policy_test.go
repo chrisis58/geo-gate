@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
+	"io"
+	"net/netip"
 	"os"
 	"reflect"
 	"strings"
@@ -73,7 +74,7 @@ func TestPolicy(t *testing.T) {
 		"dupe address":        func(p *Policy) { p.Rules[0].Extra = []string{"192.0.2.10"} },
 		"invalid prefix":      func(p *Policy) { p.Whitelist[0].Address = "10.1.1.1/24" },
 		"cover all":           func(p *Policy) { p.Rules[0].Extra = []string{"0.0.0.0/1", "128.0.0.0/1"} },
-		"IPv6":                func(p *Policy) { p.Whitelist[0].Address = "::1" },
+		"IPv6 host bits":      func(p *Policy) { p.Whitelist[0].Address = "::1/64" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := example(t)
@@ -99,15 +100,26 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
+func span(a, b string) Span { return Span{netip.MustParseAddr(a), netip.MustParseAddr(b)} }
+func compile4(p Policy, r io.Reader, strict bool) (plan, error) {
+	data := p.wanted()
+	if len(p.active()) > 0 {
+		if err := collect(v4, r, data, strict); err != nil {
+			return plan{}, err
+		}
+	}
+	return compile(p, map[family]regions{v4: data})
+}
+
 func TestRanges(t *testing.T) {
-	x, e := merge([]Span{{128, 256}, {0, 130}, {512, 512}, {257, 511}, {2, 5}})
+	x, e := merge([]Span{span("0.0.0.128", "0.0.1.0"), span("0.0.0.0", "0.0.0.130"), span("0.0.2.0", "0.0.2.0"), span("0.0.1.1", "0.0.1.255"), span("0.0.0.2", "0.0.0.5")})
 	if e != nil || !reflect.DeepEqual(cidrs(x), []string{"0.0.0.0/23", "0.0.2.0/32"}) {
 		t.Fatal(x, e)
 	}
-	if !reflect.DeepEqual(cidrs([]Span{{math.MaxUint32 - 1, math.MaxUint32}}), []string{"255.255.255.254/31"}) {
+	if !reflect.DeepEqual(cidrs([]Span{span("255.255.255.254", "255.255.255.255")}), []string{"255.255.255.254/31"}) {
 		t.Fatal("IPv4 end")
 	}
-	if _, e := merge([]Span{{0, math.MaxUint32}}); e == nil {
+	if _, e := merge([]Span{span("0.0.0.0", "255.255.255.255")}); e == nil {
 		t.Fatal("/0")
 	}
 }
@@ -117,7 +129,7 @@ func TestDatabase(t *testing.T) {
 	p.Rules[4].Enabled = true
 	p.Rules[4].Extra = []string{"192.0.2.54"}
 	text := sample(t)
-	s, e := compile(p, strings.NewReader(text), true)
+	s, e := compile4(p, strings.NewReader(text), true)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -138,19 +150,19 @@ func TestDatabase(t *testing.T) {
 		t.Fatal(preview)
 	}
 	for _, bad := range []string{"", text + "bad\n", strings.Replace(text, "1.1.2.127", "1.1.2.126", 1), strings.Replace(text, "1.1.2.128", "1.1.2.127", 1), strings.Replace(text, "255.255.255.255", "255.255.255.254", 1)} {
-		if _, e := compile(p, strings.NewReader(bad), true); e == nil {
+		if _, e := compile4(p, strings.NewReader(bad), true); e == nil {
 			t.Fatal("accepted invalid data")
 		}
 	}
-	if _, e := compile(p, strings.NewReader("bad\n"+text), false); e != nil {
+	if _, e := compile4(p, strings.NewReader("bad\n"+text), false); e != nil {
 		t.Fatal(e)
 	}
 	p.Rules[0].Regions[0].Cities = append(p.Rules[0].Regions[0].Cities, "温州市")
-	if _, e := compile(p, strings.NewReader(text), true); e == nil {
+	if _, e := compile4(p, strings.NewReader(text), true); e == nil {
 		t.Fatal("missing region")
 	}
 	p.Enabled = false
-	if plan, e := compile(p, nil, true); e != nil || len(plan.Gates) > 0 {
+	if plan, e := compile4(p, nil, true); e != nil || len(plan.Gates) > 0 {
 		t.Fatal(e)
 	}
 }
@@ -160,7 +172,7 @@ func TestSnapshots(t *testing.T) {
 	stateDir = t.TempDir()
 	defer func() { stateDir = saved }()
 	p := example(t)
-	v, sn, e := stage(p, "../tests/full.txt")
+	v, sn, e := stage(p, inputs{v4: "../tests/full.txt"})
 	if e != nil {
 		t.Fatal(e)
 	}

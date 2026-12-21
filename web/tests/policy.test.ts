@@ -80,7 +80,7 @@ test('验证 IPv4、CIDR 对齐、重复地址和全网放行', () => {
   for (const ip of [
     '1.2.3.256',
     '192.0.2.3/24',
-    '::1',
+    '::1/64',
     '0.0.0.0/0',
     '1.1.1.1/-1',
     '127.00.0.1',
@@ -181,4 +181,37 @@ test('拒绝重名，删除最后一份策略后保持可编辑空白状态', as
   const restored = useProfiles(() => disk)
   assert.equal(restored.profiles.value.length, 1)
   assert.deepEqual(restored.state.value, emptyPolicy())
+})
+test('IPv6 压缩、主机位、双栈重复与协议栈兼容', () => {
+  const p = clone(sample)
+  assert.equal(emptyPolicy().ip_stack, 'dual')
+  delete p.ip_stack
+  assert.deepEqual(parsePolicy(serialize(p)), p)
+  p.ip_stack = 'dual'
+  p.whitelist.push({ address: '2001:db8::1', enabled: true, comment: '' })
+  p.rules[0].allow_ips = ['::1', '2001:db8:2::/64', '2001:db8::192.0.2.1', '192.0.2.30']
+  assert.deepEqual(validate(p), [])
+  for (const ip of [
+    '2001:0DB8:0:0:0:0:0:1/128',
+    '::ffff:c000:201',
+    'fe80::1%eth0',
+    '::/0',
+    '1::1::',
+    '::1/129',
+    '1:2:3:4:5:6:7:8:9',
+    '2001:db8::1/64',
+    '1:::',
+    '::1/0128',
+  ]) {
+    p.rules[0].allow_ips = [ip]
+    assert.ok(validate(p).length, ip)
+  }
+  p.rules[0].allow_ips = ['::/1', '8000::/1']
+  assert.match(validate(p)[0], /整个 IPv6/)
+  delete p.rules[0].allow_ips
+  p.update.source = 'github-v2'
+  assert.ok(validate(p).length)
+  p.ip_stack = 'ipv4'
+  assert.deepEqual(validate(p), [])
+  assert.ok(validate({ ...p, ip_stack: 'auto' }).length)
 })

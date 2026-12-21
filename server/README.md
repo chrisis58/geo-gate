@@ -19,18 +19,32 @@ sudo geogate doctor
 
 **从 Python 版迁移**。只复用 Web 导出的 JSON v1。先备份原策略和必要的本地地址库，确认系统防火墙已经提供基础限制，再使用原版 `geoctl uninstall`，将保留的状态目录完整移至独立备份位置。确认旧单端口脚本、计划任务和开机加载已停用，旧专用表已妥善处理，再安装 Go 版并重新部署。不会自动接管旧表、转换历史快照或移除外部配置。迁移间隔内 GeoGate 不提供地域限制。
 
+## 地域匹配与双栈
+
+策略 JSON v1 新增可选字段 `ip_stack`，每个 Profile 独立设置。升级时先更新服务端，再导入新页面导出的策略。旧版 Go 快照仍可恢复，已有策略不会自动扩大放行范围。
+
+| 值 | 用于地域匹配的库 | 拦截模式下受控端口的新连接 |
+| --- | --- | --- |
+| `dual`（新建默认） | IPv4 和 IPv6 | 分别按对应的库和白名单匹配 |
+| `ipv4`（旧策略缺省值） | IPv4 | IPv6 只有白名单可通过 |
+| `ipv6` | IPv6 | IPv4 只有白名单可通过 |
+
+全局 `whitelist` 和规则内 `allow_ips` 都可混用 IPv4、IPv6 和网络前缀。单地址等同于 /32 或 /128。禁止 /0、覆盖整个地址族、主机位非零、IPv4 映射地址和带作用域的 IPv6。库外、保留或归属未知的 IP 不匹配地区。已知省份但城市未知的记录只能匹配该省整省规则。仅日志模式记录未匹配来源，不进行拦截。
+
 ## 预览与部署
+
+以下是双栈离线用法。单栈只传对应库。在线模式省略所有输入库参数。
 
 ```bash
 geogate validate --policy policy.json
 geogate timer --policy policy.json
-geogate generate --policy policy.json --input ipv4_source.txt --output preview.nft
-sudo geogate check --policy policy.json --input ipv4_source.txt
-sudo geogate apply --policy policy.json --input ipv4_source.txt
+geogate generate --policy policy.json --input ipv4_source.txt --input-v6 ipv6_source.txt --output preview.nft
+sudo geogate check --policy policy.json --input ipv4_source.txt --input-v6 ipv6_source.txt
+sudo geogate apply --policy policy.json --input ipv4_source.txt --input-v6 ipv6_source.txt
 ```
 
 - `validate` 独立检查 UTF-8、JSON v1 字段、地区、白名单、端口、协议及计划。文件上限 2 MiB。`timer` 只预览计划。
-- `generate` 输出可读的 nft 文本供审阅。本地预览可接受片段，线上和部署操作检查连续全库。省略 `--input` 时使用策略指定的 GitHub、Gitee 或固定 v2.7.0 数据源。为保证检查和部署数据一致，可显式提供同一份本地全库。旧版七列和新版七列都支持。
+- `generate` 输出可读的 nft 文本供审阅。本地预览可接受片段，线上和部署操作检查连续全库。在线模式使用 GitHub 或 Gitee 的 ip2region 地址库。固定 v2.7.0 快照仅支持 IPv4。检查和部署时可显式提供相同的本地库。旧版七列和新版七列都支持。
 - `check` 先只读检查目标表归属，再在程序新建的网络命名空间内提交临时规则给内核验证。仅验证进程持有该网络，进程退出即释放。创建隔离环境需要 CAP_SYS_ADMIN。无法隔离时直接失败，绝不回退到本机网络加载。`apply` 通过原生 Netlink 在目标命名空间中提交单个事务，无需解析预览文件。
 - `apply` 会真实修改访问控制。先保留云控制台、当前 SSH 连接并设置运维出口白名单。先用仅日志模式，核对 `sudo journalctl -k --since '10 minutes ago'` 中的 `geo-gate ` 前缀及实际新连接后再切换到拦截。
 - 启用前，独立的临时 systemd 看护服务须完成就绪握手。临时生效后开始 60 秒计时。执行输出的 `sudo geogate confirm gen-...` 命令即可在当前会话确认。`sudo geogate status` 显示剩余时间和命令。超时或重启撤销未确认策略。首次部署或从停用状态试用失败时只移除试用表。主机停止运行或内核拒绝写入时无法保证按时恢复。
@@ -57,7 +71,9 @@ sudo geogate apply --policy policy.json --input ipv4_source.txt
 | `sudo geogate uninstall` | 移除本机专用表、程序和 systemd 单元，保留停用状态及快照，重装后可 enable |
 | `sudo geogate uninstall --purge` | 卸载并永久删除本地数据，遇到未知文件提前中止 |
 
-IP 库按服务器本地时间每天或每周一更新。每次成功发布保留当前与上一版数据。每分钟独立检查一次完整性。停用、待确认或未部署时跳过。表丢失后可能存在最长约一个检查周期或更长的空窗。运行中规则变化时只报错，不自动覆盖。校验对象为 `snapshot.json` 和内核运行中规则，`rules.nft` 与 `policy.json` 是审阅副本。停用或卸载前先确认原有防火墙的放行范围。
+双栈模式并行下载 `ipv4_source.txt` 和 `ipv6_source.txt`，每份最多 128 MiB。严格校验区间连续性。IPv6 接受从 `::` 开始的完整库，也支持官方从 `1:1::` 开始的 Reserved 首段，之前的空间不获得地域放行。每个开启的地址族都必须有对应的目标地区记录。任一库失败或地区没有有效网段时，停止发布并保留原版本。两库摘要都未变化时跳过规则重写。
+
+IP 库按服务器本地时间每天或每周一更新。即使首次使用本地文件部署，后续自动更新也会从策略指定的在线来源下载。每次成功发布保留当前与上一版数据。每分钟独立检查一次完整性。停用、待确认或未部署时跳过。表丢失后可能存在最长约一个检查周期或更长的空窗。运行中规则变化时只报错，不自动覆盖。校验对象为 `snapshot.json` 和内核运行中规则，`rules.nft` 与 `policy.json` 是审阅副本。停用或卸载前先确认原有防火墙的放行范围。
 
 ```bash
 systemctl list-timers 'geo-gate-*'
@@ -66,12 +82,12 @@ sudo journalctl -u geo-gate-reconcile.service -u geo-gate-update.service -n 30
 
 ## 研发与测试
 
-从仓库根目录运行。前两条不改动系统防火墙。第三条在独立网络中验证真实 Netlink 事务，要求测试用网络为空。可指定绝对路径 `GEOGATE_TEST_DB` 使用真实全库。
+从仓库根目录运行。前两条不改动系统防火墙。第三条在独立网络中验证真实 Netlink 事务，要求测试用网络为空。可指定绝对路径 `GEOGATE_TEST_DB` 和 `GEOGATE_TEST_DB6` 使用真实 IPv4 和 IPv6 全库。
 
 ```bash
 go test ./...
 go vet ./...
-sudo unshare --net env GEOGATE_TEST_NETNS=yes go test -count=1 ./server -run TestNetlink
+sudo unshare --net env GEOGATE_TEST_NETNS=yes go test -count=1 ./server -run 'TestNetlink|TestDualRefresh'
 ```
 
 以下端到端测试只在启用 systemd、未安装 GeoGate 的一次性 WSL2 上运行。会实际安装、启停和卸载程序，并在隔离命名空间发起 TCP 和 UDP 请求。须按顺序执行，需要 Python 3、nft、iproute2、util-linux 和相应测试管理器。
@@ -83,4 +99,4 @@ sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private p
 sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private python3 -I -B -u tests/coexist_wsl.py firewalld
 ```
 
-firewalld 可附加 `--packages /绝对路径` 指向独立解包的 Ubuntu 测试依赖。测试使用独立 D-Bus 和临时配置。当前 WSL2 内核缺少 nftables IPv6 FIB，测试副本使用 `IPv6_rpfilter=no`。两种管理器分开验证，覆盖 IPv4 TCP/UDP。
+firewalld 可附加 `--packages /绝对路径` 指向独立解包的 Ubuntu 测试依赖。测试使用独立 D-Bus 和临时配置。当前 WSL2 内核缺少 nftables IPv6 FIB，测试副本使用 `IPv6_rpfilter=no`。两种管理器分开验证，覆盖 IPv4 和 IPv6 的 TCP、UDP 实际收发。

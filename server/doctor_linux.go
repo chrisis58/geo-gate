@@ -167,7 +167,7 @@ func status(s state) error {
 		if e != nil {
 			return e
 		}
-		fmt.Printf("%s %s %q 启用规则 %d 数据源 %s\n", []string{"最近已确认", "上一版"}[i], v.ID, sn.Policy.Name, len(sn.Plan.Gates), sn.Policy.Update.Source)
+		fmt.Printf("%s %s %q 启用规则 %d 协议栈 %s 数据源 %s\n", []string{"最近已确认", "上一版"}[i], v.ID, sn.Policy.Name, len(sn.Plan.Gates), sn.Policy.IPStack, sn.Policy.Update.Source)
 	}
 	return nil
 }

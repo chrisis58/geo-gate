@@ -74,7 +74,7 @@ func TestSuspended(t *testing.T) {
 }
 
 func TestSetBoundaries(t *testing.T) {
-	items := boundaries([]Span{{1, 2}, {8, 0xffffffff}})
+	items := boundaries([]Span{span("0.0.0.1", "0.0.0.2"), span("0.0.0.8", "255.255.255.255")})
 	if len(items) != 4 || !items[0].IntervalEnd || items[1].IntervalEnd || !items[2].IntervalEnd || items[2].Key[3] != 3 || items[3].IntervalEnd {
 		t.Fatal(items)
 	}

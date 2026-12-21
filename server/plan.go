@@ -3,11 +3,8 @@ package main
 import (
 	"bufio"
 	"cmp"
-	"encoding/binary"
 	"fmt"
 	"io"
-	"math"
-	"math/bits"
 	"net/netip"
 	"slices"
 	"strings"
@@ -76,36 +73,6 @@ func classify(v []string) location {
 	return location{p, aliases[location{p, c}]}
 }
 
-func merge(in []Span) ([]Span, error) {
-	slices.SortFunc(in, func(a, b Span) int { return cmp.Compare(a.Lo, b.Lo) })
-	out := in[:0]
-	for _, x := range in {
-		n := len(out)
-		if n == 0 || uint64(x.Lo) > uint64(out[n-1].Hi)+1 {
-			out = append(out, x)
-		} else {
-			out[n-1].Hi = max(out[n-1].Hi, x.Hi)
-		}
-	}
-	if len(out) == 1 && out[0] == (Span{0, math.MaxUint32}) {
-		return nil, fmt.Errorf("拒绝放行全部 IPv4 地址")
-	}
-	return out, nil
-}
-
-func cidrs(list []Span) (out []string) {
-	for _, x := range list {
-		for start := uint64(x.Lo); start <= uint64(x.Hi); {
-			k := min(bits.TrailingZeros32(uint32(start)), bits.Len64(uint64(x.Hi)-start+1)-1)
-			var b [4]byte
-			binary.BigEndian.PutUint32(b[:], uint32(start))
-			out = append(out, netip.PrefixFrom(netip.AddrFrom4(b), 32-k).String())
-			start += uint64(1) << k
-		}
-	}
-	return
-}
-
 func targets(r Rule) (out []location) {
 	for _, g := range r.Regions {
 		if g.All != nil {
@@ -118,8 +85,14 @@ func targets(r Rule) (out []location) {
 	return
 }
 
-func collect(reader io.Reader, data map[location][]Span, strict bool) error {
-	var next uint64
+type regions map[location][]Span
+
+func collect(f family, reader io.Reader, data regions, strict bool) error {
+	next := f.zero()
+	// Official ipv6_source.txt starts with Reserved at 1:1::. The omitted
+	// leading space is never added to any geographic set.
+	officialStart := netip.MustParseAddr("1:1::")
+	first := true
 	scan := bufio.NewScanner(reader)
 	for i := 1; scan.Scan(); i++ {
 		line := strings.TrimSpace(strings.TrimPrefix(scan.Text(), "\ufeff"))
@@ -138,14 +111,18 @@ func collect(reader io.Reader, data map[location][]Span, strict bool) error {
 		}
 		a, _ := netip.ParseAddr(fields[0])
 		b, _ := netip.ParseAddr(fields[1])
-		if !a.Is4() || !b.Is4() || a.Compare(b) > 0 || strict && uint64(ipv4(a)) != next {
+		if first && f == v6 && a == officialStart && fields[2] == "Reserved" {
+			next = a
+		}
+		first = false
+		if a.BitLen() != f.zero().BitLen() || b.BitLen() != a.BitLen() || a.Zone() != "" || b.Zone() != "" || b.Less(a) || strict && a != next {
 			if strict {
 				return fmt.Errorf("地址库第 %d 行无效、重叠或有缺口", i)
 			}
 			continue
 		}
-		span := Span{ipv4(a), ipv4(b)}
-		next = uint64(span.Hi) + 1
+		span := Span{a, b}
+		next = b.Next()
 		loc := classify(fields)
 		if _, ok := data[loc]; ok {
 			data[loc] = append(data[loc], span)
@@ -160,8 +137,8 @@ func collect(reader io.Reader, data map[location][]Span, strict bool) error {
 	if err := scan.Err(); err != nil {
 		return err
 	}
-	if strict && next != 1<<32 {
-		return fmt.Errorf("IPv4 全库不完整")
+	if strict && next.IsValid() {
+		return fmt.Errorf("IPv%d 全库不完整", f)
 	}
 	return nil
 }
@@ -181,67 +158,86 @@ type plan struct {
 	Gates []gate
 }
 
-func compile(p Policy, db io.Reader, strict bool) (plan, error) {
+func (p Policy) wanted() regions {
+	wanted := regions{}
+	for _, r := range p.active() {
+		for _, k := range targets(r) {
+			wanted[k] = nil
+		}
+	}
+	return wanted
+}
+
+func compile(p Policy, data map[family]regions) (plan, error) {
 	var out plan
 	rules := p.active()
 	if len(rules) == 0 {
 		return out, nil
 	}
-	wanted := map[location][]Span{}
-	for _, r := range rules {
-		for _, k := range targets(r) {
-			wanted[k] = nil
-		}
-	}
-	if err := collect(db, wanted, strict); err != nil {
-		return out, err
-	}
 	var keys []location
-	for k := range wanted {
+	for k := range p.wanted() {
 		keys = append(keys, k)
 	}
 	slices.SortFunc(keys, func(a, b location) int {
 		return cmp.Or(strings.Compare(a.province, b.province), strings.Compare(a.city, b.city))
 	})
-	names := map[location]string{}
-	for i, k := range keys {
-		spans, err := merge(wanted[k])
-		if err != nil {
-			return out, err
-		}
-		if len(spans) == 0 {
-			return out, fmt.Errorf("地区没有有效网段 %s/%s", k.province, k.city)
-		}
-		names[k] = fmt.Sprintf("region_%d_v4", i)
-		out.Sets = append(out.Sets, networkSet{names[k], spans})
-	}
-	admins, e := addresses(p.admins())
-	if e != nil {
-		return out, e
-	}
-	if len(admins) > 0 {
-		out.Sets = append(out.Sets, networkSet{"admin_v4", admins})
-	}
-	for i, r := range rules {
-		g := gate{ID: r.ID, Mode: r.Mode, Protocols: r.Protocols, Ports: r.Ports}
-		if len(admins) > 0 {
-			g.Sets = append(g.Sets, "admin_v4")
-		}
-		if len(r.Extra) > 0 {
-			name := fmt.Sprintf("extra_%d_v4", i)
-			extras, err := addresses(r.Extra)
+	names := map[location][]string{}
+	for _, f := range p.families() {
+		for i, k := range keys {
+			spans, err := merge(data[f][k])
 			if err != nil {
 				return out, err
 			}
-			g.Sets = append(g.Sets, name)
-			out.Sets = append(out.Sets, networkSet{name, extras})
+			if len(spans) == 0 {
+				return out, fmt.Errorf("IPv%d 地区没有有效网段 %s/%s", f, k.province, k.city)
+			}
+			name := fmt.Sprintf("region_%d_v%d", i, f)
+			names[k] = append(names[k], name)
+			out.Sets = append(out.Sets, networkSet{name, spans})
 		}
+	}
+	addList := func(base string, values []string) ([]string, error) {
+		lists, err := addresses(values)
+		if err != nil {
+			return nil, err
+		}
+		var refs []string
+		for _, f := range []family{v4, v6} {
+			if spans := lists[f]; len(spans) > 0 {
+				name := fmt.Sprintf("%s_v%d", base, f)
+				refs = append(refs, name)
+				out.Sets = append(out.Sets, networkSet{name, spans})
+			}
+		}
+		return refs, nil
+	}
+	admins, e := addList("admin", p.admins())
+	if e != nil {
+		return out, e
+	}
+	for i, r := range rules {
+		extra, err := addList(fmt.Sprintf("extra_%d", i), r.Extra)
+		if err != nil {
+			return out, err
+		}
+		g := gate{ID: r.ID, Mode: r.Mode, Protocols: r.Protocols, Ports: r.Ports, Sets: append(slices.Clone(admins), extra...)}
 		for _, k := range targets(r) {
-			g.Sets = append(g.Sets, names[k])
+			g.Sets = append(g.Sets, names[k]...)
 		}
 		out.Gates = append(out.Gates, g)
 	}
 	return out, nil
+}
+
+func (p Policy) families() []family {
+	switch p.IPStack {
+	case "dual":
+		return []family{v4, v6}
+	case "ipv6":
+		return []family{v6}
+	default:
+		return []family{v4}
+	}
 }
 
 func (p plan) preview() string {
@@ -250,13 +246,19 @@ func (p plan) preview() string {
 	}
 	var b, dispatch strings.Builder
 	fmt.Fprintf(&b, "create table inet %s\ntable inet %s {\n", tableName, tableName)
+	keywords := map[string]string{}
 	for _, s := range p.Sets {
-		fmt.Fprintf(&b, "    set %s {\n        type ipv4_addr\n        flags interval\n        auto-merge\n        elements = {\n            %s\n        }\n    }\n", s.Name, strings.Join(cidrs(s.Ranges), ",\n            "))
+		f := familyOf(s.Ranges[0].Lo)
+		keywords[s.Name] = "ip"
+		if f == v6 {
+			keywords[s.Name] = "ip6"
+		}
+		fmt.Fprintf(&b, "    set %s {\n        type ipv%d_addr\n        flags interval\n        auto-merge\n        elements = {\n            %s\n        }\n    }\n", s.Name, f, strings.Join(cidrs(s.Ranges), ",\n            "))
 	}
 	for i, g := range p.Gates {
 		fmt.Fprintf(&b, "    chain gate_%d {\n", i)
 		for _, name := range g.Sets {
-			fmt.Fprintf(&b, "        ip saddr @%s accept\n", name)
+			fmt.Fprintf(&b, "        %s saddr @%s accept\n", keywords[name], name)
 		}
 		if g.Mode == "enforce" {
 			b.WriteString("        counter drop\n")

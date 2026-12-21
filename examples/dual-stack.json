@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "ip_stack": "dual",
+  "name": "双栈管理端口示例",
+  "enabled": true,
+  "whitelist": [
+    { "address": "192.0.2.10", "enabled": true, "comment": "替换为管理员 IPv4" },
+    { "address": "2001:db8::10", "enabled": true, "comment": "替换为管理员 IPv6" }
+  ],
+  "rules": [
+    {
+      "id": "admin",
+      "name": "杭州管理后台",
+      "enabled": true,
+      "ports": ["8080"],
+      "protocols": ["tcp", "udp"],
+      "regions": [{ "province": "浙江省", "cities": ["杭州市"] }],
+      "allow_ips": ["2001:db8:2::/64"],
+      "mode": "log-only"
+    }
+  ],
+  "update": { "enabled": true, "source": "github", "frequency": "daily", "time": "03:00" }
+}

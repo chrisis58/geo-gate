@@ -18,17 +18,18 @@ var release = "dev"
 var notices string
 
 type options struct {
-	policy, input, output, id string
-	purge                     bool
+	input              inputs
+	policy, output, id string
+	purge              bool
 }
 
 const usage = `GeoGate · 城市级 TCP/UDP 访问控制
   geogate install                    安装本程序和 systemd 单元
   geogate validate --policy FILE     校验 Web JSON v1
   geogate timer --policy FILE        预览更新计划
-  geogate generate --policy FILE [--input DB] --output FILE
-  geogate check --policy FILE [--input DB]   在临时网络命名空间校验
-  geogate apply --policy FILE [--input DB]   试用 60 秒
+  geogate generate --policy FILE [--input DB4] [--input-v6 DB6] --output FILE
+  geogate check --policy FILE [--input DB4] [--input-v6 DB6]   在临时网络命名空间校验
+  geogate apply --policy FILE [--input DB4] [--input-v6 DB6]   试用 60 秒
   geogate confirm VERSION            确认策略
   geogate status | doctor            查看状态或只读诊断
   geogate update | reconcile         更新 IP 库或离线恢复丢失表
@@ -64,7 +65,8 @@ func run(args []string) error {
 	case "validate", "generate", "timer", "check", "apply":
 		f.StringVar(&opts.policy, "policy", "", "策略路径")
 		if action != "validate" && action != "timer" {
-			f.StringVar(&opts.input, "input", "", "本地 IPv4 地址库")
+			f.StringVar(&opts.input.v4, "input", "", "本地 IPv4 地址库")
+			f.StringVar(&opts.input.v6, "input-v6", "", "本地 IPv6 地址库")
 		}
 		if action == "generate" {
 			f.StringVar(&opts.output, "output", "", "预览文件")
@@ -111,7 +113,7 @@ func run(args []string) error {
 			return e
 		}
 		if action == "validate" {
-			fmt.Printf("策略校验通过 %q 启用规则 %d\n", p.Name, len(p.active()))
+			fmt.Printf("策略校验通过 %q 协议栈 %s 启用规则 %d\n", p.Name, p.IPStack, len(p.active()))
 			return nil
 		}
 		if action == "timer" {
@@ -123,7 +125,7 @@ func run(args []string) error {
 				return errors.New("请指定 --output")
 			}
 			dest, _ := filepath.Abs(opts.output)
-			for _, path := range []string{opts.policy, opts.input} {
+			for _, path := range []string{opts.policy, opts.input.v4, opts.input.v6} {
 				src, _ := filepath.Abs(path)
 				if path != "" && src == dest {
 					return errors.New("不能覆盖输入文件")
@@ -139,11 +141,11 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		n := 0
+		n := map[family]int{}
 		for _, s := range sn.Plan.Sets {
-			n += len(cidrs(s.Ranges))
+			n[familyOf(s.Ranges[0].Lo)] += len(cidrs(s.Ranges))
 		}
-		fmt.Printf("启用规则=%d 地址集合=%d 合计CIDR=%d\n", len(sn.Plan.Gates), len(sn.Plan.Sets), n)
+		fmt.Printf("启用规则=%d 地址集合=%d IPv4 CIDR=%d IPv6 CIDR=%d 合计CIDR=%d\n", len(sn.Plan.Gates), len(sn.Plan.Sets), n[v4], n[v6], n[v4]+n[v6])
 		if action == "check" {
 			return check(sn.Plan)
 		}

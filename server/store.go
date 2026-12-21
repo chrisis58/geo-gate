@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -128,13 +130,16 @@ func load(v version) (snapshot, error) {
 	if e = json.Unmarshal(raw, &sn); e != nil {
 		return sn, e
 	}
+	if sn.Policy.IPStack == "" {
+		sn.Policy.IPStack = "ipv4"
+	}
 	if e = sn.Policy.validate(); e != nil {
 		return sn, e
 	}
 	return sn, nil
 }
 
-func inputDB(p Policy, local string) (io.ReadCloser, error) {
+func inputDB(url, local string) (io.ReadCloser, error) {
 	if local != "" {
 		return os.Open(local)
 	}
@@ -144,7 +149,7 @@ func inputDB(p Policy, local string) (io.ReadCloser, error) {
 		}
 		return nil
 	}}
-	resp, e := client.Get(sources[p.Update.Source])
+	resp, e := client.Get(url)
 	if e != nil {
 		return nil, e
 	}
@@ -155,44 +160,88 @@ func inputDB(p Policy, local string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func build(p Policy, local, dir string, strict bool) (snapshot, string, error) {
+type inputs struct{ v4, v6 string }
+
+func build(p Policy, input inputs, dir string, strict bool) (snapshot, string, error) {
 	sn := snapshot{Policy: p}
 	if len(p.active()) == 0 {
 		return sn, "", nil
 	}
-	src, err := inputDB(p, local)
+	if input != (inputs{}) && ((input.v4 != "") != (p.IPStack != "ipv6") || (input.v6 != "") != (p.IPStack != "ipv4")) {
+		return sn, "", fmt.Errorf("本地库必须与 %s 对应，IPv4 用 --input，IPv6 用 --input-v6，双栈需同时提供", p.IPStack)
+	}
+	type result struct {
+		data regions
+		sum  string
+		err  error
+	}
+	families := p.families()
+	results := make([]result, len(families))
+	var wg sync.WaitGroup
+	for i, f := range families {
+		wg.Go(func() {
+			local, url := input.v4, sources[p.Update.Source]
+			if f == v6 {
+				local = input.v6
+				url = strings.Replace(url, "ipv4_source.txt", "ipv6_source.txt", 1)
+			}
+			r := &results[i]
+			r.data = p.wanted()
+			r.sum, r.err = readDB(f, r.data, url, local, dir, strict)
+		})
+	}
+	wg.Wait()
+	data := map[family]regions{}
+	var digest string
+	for i, r := range results {
+		if r.err != nil {
+			return sn, "", fmt.Errorf("IPv%d: %w", families[i], r.err)
+		}
+		data[families[i]] = r.data
+		digest += r.sum
+	}
+	if len(families) > 1 {
+		digest = hash([]byte(digest))
+	}
+	var err error
+	sn.Plan, err = compile(p, data)
+	return sn, digest, err
+}
+
+func readDB(f family, wanted regions, url, local, dir string, strict bool) (string, error) {
+	src, err := inputDB(url, local)
 	if err != nil {
-		return sn, "", err
+		return "", err
 	}
 	defer src.Close()
 	sum := sha256.New()
 	var dst io.Writer = sum
 	var db *os.File
 	if dir != "" {
-		db, err = os.OpenFile(filepath.Join(dir, "ipv4.txt"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		db, err = os.OpenFile(filepath.Join(dir, fmt.Sprintf("ipv%d.txt", f)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return sn, "", err
+			return "", err
 		}
 		defer db.Close()
 		dst = io.MultiWriter(sum, db)
 	}
 	capped := &io.LimitedReader{R: src, N: maxDB + 1}
-	sn.Plan, err = compile(p, io.TeeReader(capped, dst), strict || local == "")
+	err = collect(f, io.TeeReader(capped, dst), wanted, strict || local == "")
 	if err != nil {
-		return sn, "", err
+		return "", err
 	}
 	if capped.N == 0 {
-		return sn, "", errors.New("地址库超过 128 MiB")
+		return "", errors.New("地址库超过 128 MiB")
 	}
 	if db != nil {
 		if err = db.Sync(); err != nil {
-			return sn, "", err
+			return "", err
 		}
 	}
-	return sn, hex.EncodeToString(sum.Sum(nil)), nil
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func stage(p Policy, input string) (v version, sn snapshot, err error) {
+func stage(p Policy, input inputs) (v version, sn snapshot, err error) {
 	v.ID = "gen-" + token(8)
 	dir := here(v.ID)
 	if err = os.Mkdir(dir, 0700); err != nil {
@@ -222,7 +271,7 @@ func stage(p Policy, input string) (v version, sn snapshot, err error) {
 	return
 }
 
-var versionFiles = []string{"ipv4.txt", "policy.json", "snapshot.json", "rules.nft", "watch.ready"}
+var versionFiles = []string{"ipv4.txt", "ipv6.txt", "policy.json", "snapshot.json", "rules.nft", "watch.ready"}
 
 func discard(v version) {
 	if !genRE.MatchString(v.ID) {

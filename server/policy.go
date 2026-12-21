@@ -3,11 +3,9 @@ package main
 import (
 	"bytes"
 	_ "embed"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"reflect"
 	"regexp"
@@ -29,6 +27,7 @@ func init() {
 }
 
 type Policy struct {
+	IPStack   string   `json:"ip_stack,omitempty"`
 	Version   int      `json:"schema_version"`
 	Name      string   `json:"name"`
 	Enabled   bool     `json:"enabled"`
@@ -139,7 +138,7 @@ func shape(d *json.Decoder, t reflect.Type) error {
 const policyMax = 2 << 20
 
 func parsePolicy(raw []byte) (Policy, error) {
-	var p Policy
+	p := Policy{IPStack: "ipv4"}
 	if len(raw) > policyMax || !utf8.Valid(raw) {
 		return p, fmt.Errorf("策略必须是 2 MiB 以内的 UTF-8 JSON")
 	}
@@ -200,34 +199,15 @@ func portPair(s string) (int, int) {
 	return lo, hi
 }
 
-type Span struct{ Lo, Hi uint32 }
-
-func ipv4(a netip.Addr) uint32 { b := a.As4(); return binary.BigEndian.Uint32(b[:]) }
-func addresses(values []string) ([]Span, error) {
-	var out []Span
-	seen := map[Span]bool{}
-	for _, s := range values {
-		if !strings.Contains(s, "/") {
-			s += "/32"
-		}
-		p, e := netip.ParsePrefix(s)
-		if e != nil || !p.Addr().Is4() || p.Bits() <= 0 || p != p.Masked() {
-			return nil, fmt.Errorf("非法 IPv4/CIDR %q", s)
-		}
-		lo := ipv4(p.Addr())
-		x := Span{lo, lo | (^uint32(0) >> p.Bits())}
-		if seen[x] {
-			return nil, fmt.Errorf("白名单地址重复 %s", s)
-		}
-		seen[x] = true
-		out = append(out, x)
-	}
-	return merge(out)
-}
-
 func validName(n string) bool { return strings.TrimSpace(n) != "" && utf8.RuneCountInString(n) <= 64 }
 func (p Policy) validate() error {
 	u := p.Update
+	if p.IPStack != "ipv4" && p.IPStack != "ipv6" && p.IPStack != "dual" {
+		return fmt.Errorf("ip_stack 必须为 ipv4、ipv6 或 dual")
+	}
+	if u.Source == "github-v2" && p.IPStack != "ipv4" {
+		return fmt.Errorf("github-v2 仅提供 IPv4 地址库")
+	}
 	if p.Version != 1 || !validName(p.Name) || len(p.Whitelist) > 1000 || len(p.Rules) > 200 {
 		return fmt.Errorf("策略版本、名称或数量无效")
 	}
