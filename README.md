@@ -57,3 +57,13 @@ bash scripts/build.sh                     # dist/ 下的 Linux 程序、压缩�
 推送 Git 标签后，[Go tag build](https://github.com/chrisis58/geo-gate/actions/workflows/go.yml) 会运行检查和测试，将标签写入 `geogate --version`。在该次运行的 **Artifacts** 中下载 `geogate-linux`，包含两种架构的程序、压缩包和 `SHA256SUMS`。
 
 [控制台与本地存储](web/README.md) · [离线部署、迁移与卸载](server/README.md) · [架构与参考项目](ARCHITECTURE.md) · [策略格式](schemas/policy-v1.schema.json) · [第三方声明](server/NOTICES.txt)
+
+## 致谢
+
+感谢以下开源项目的维护者和贡献者。
+
+- **地域数据**　[ip2region](https://github.com/lionsoul2014/ip2region) 提供 IPv4 和 IPv6 归属地数据，[@vant/area-data](https://github.com/youzan/vant/tree/main/packages/vant-area-data) 提供省市列表。
+- **防火墙**　GeoGate 通过 [google/nftables](https://github.com/google/nftables) 和 [mdlayher/netlink](https://github.com/mdlayher/netlink) 与 Linux 内核通信，原子更新过滤规则。
+- **策略控制台**　[Vue](https://github.com/vuejs/core) 和 [Vite](https://github.com/vitejs/vite) 用于构建静态页面，[Lucide](https://github.com/lucide-icons/lucide) 提供图标，[pinyin-pro](https://github.com/zh-lx/pinyin-pro) 支持拼音搜索，[Ajv](https://github.com/ajv-validator/ajv) 校验策略格式。
+
+也感谢为 GeoGate 提供设计参考的社区项目。[geoip2cn](https://github.com/druagoon/geoip2cn)、[GeoIP Guard](https://github.com/meesii/luci-app-geoip-guard) 和 [nftables-whitelist-bot](https://github.com/Ogannesson/nftables-whitelist-bot) 为地域筛选和白名单管理提供了思路。[nftgeo](https://github.com/dzaczek/nftgeo)、[geoip-shell](https://github.com/friendly-bits/geoip-shell) 和 [china-region-whitelist](https://github.com/GHUNLIL/china-region-whitelist) 为规则更新、超时回滚和防止管理员误锁提供了参考。
