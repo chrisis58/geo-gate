@@ -12,7 +12,7 @@
 | 内核提交与诊断 | `server/netlink_linux.go`、`server/doctor_linux.go` |
 | CLI、安装、回滚与定时任务 | `server/main_linux.go`、`server/install_linux.go`、`server/deploy_linux.go`、`server/systemd/` |
 
-`reference/python/` 是历史对照实现。当前交付物为单文件静态页面和 Linux 静态 Go 程序。保持手动传递 JSON 的流程，页面离线可用，服务端通过 Netlink 管理规则。
+交付物为单文件静态页面和 Linux 静态 Go 程序。保持手动传递 JSON 的流程，页面离线可用，服务端通过 Netlink 管理规则。`tests/` 中的 Python 脚本仅用于 WSL 集成测试。
 
 ## 改动时保持的行为
 

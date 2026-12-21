@@ -256,10 +256,6 @@ def exercise(directory):
         run("nft", "-f", preview, fail=True)
         run("nft", "-f", "-", data=f"delete chain {TABLE} geo_gate_owner_wrong\ndelete table {TABLE}\n",
             fail=True)
-        single = ROOT / "apply_nft_geo.sh"
-        if single.exists():
-            run("bash", single, "--apply", "--city", "杭州", "--port", "45881",
-                "--mode", "enforce", "--input", db, fail=True)
         for cmd in ([CLI, "apply", *args], [CLI, "disable"], installer):
             assert "归属" in run(*cmd, fail=True)
         assert "跳过外部" in run(CLI, "uninstall", "--purge")
@@ -268,17 +264,6 @@ def exercise(directory):
         clean()
         assert digest() == root_hash
         print("PASS same-name foreign table retained, WSL SHA256", digest())
-        if single.exists():
-            # Remove only the collision fixture created here in this fresh namespace.
-            run("nft", "-f", "-", data=f"delete chain {TABLE} external\ndelete table {TABLE}\n")
-            for mode in ("log-only", "enforce"):
-                run("bash", single, "--apply", "--city", "杭州", "--port", "45881",
-                    "--mode", mode, "--input", db)
-            standalone = run("nft", "-a", "list", "table", *TABLE.split())
-            assert "geo_gate_single" in standalone and "counter" in standalone
-            assert run("nft", "-a", "list", "ruleset").replace(standalone, "").strip() == baseline.strip()
-            assert "归属" in run(*installer, fail=True)
-            print("PASS standalone replacement and mutual exclusion")
     finally:
         if CLI.is_file() and CLI.read_bytes() == BINARY.read_bytes():
             if json.loads((STATE / "state.json").read_text()).get("Pending"):
