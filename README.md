@@ -2,6 +2,14 @@
 
 查看 [架构概览与后续实现参考](ARCHITECTURE.md)，了解策略流转、规则生效方式及六个社区参考项目。
 
+## 浏览器策略配置器
+
+纯前端页面支持新建策略、地区和端口规则编辑、全局及单规则白名单、更新设置、校验，以及 JSON 导入与导出。可直接打开构建后的 `web/dist/index.html`。从源码运行请参阅 [前端说明](web/README.md)。
+
+首次打开载入 [示例策略](examples/policy.json)。点击顶部策略名称管理多个独立 Profile，已确认的更改和上次选择自动保存在当前浏览器。导出仅包含当前策略，请定期备份。多规则 [JSON v1](schemas/policy-v1.schema.json) 供后续服务端对接，以下单端口命令行工具暂不读取该文件。
+
+## Linux 单端口工具
+
 适用于 Linux 主机本地监听的单个 TCP 或 UDP 端口。依赖 Python 3.9+ 标准库、Bash 和 nftables。生成文件不需要 root，校验和部署通常需要 root 或 CAP_NET_ADMIN。脚本默认只生成文件，默认模式为 `log-only`。
 
 ## 离线验证

@@ -1,0 +1,199 @@
+import Ajv, { type ErrorObject } from 'ajv'
+import schema from '../../schemas/policy-v1.schema.json'
+import example from '../../examples/policy.json'
+import { byProvince } from './areas'
+
+export type Region =
+  | { province: string; cities: string[]; all_cities?: never }
+  | { province: string; all_cities: true; cities?: never }
+export type Protocol = 'tcp' | 'udp'
+export type Rule = {
+  id: string
+  name: string
+  enabled: boolean
+  protocols: Protocol[]
+  ports: string[]
+  regions: Region[]
+  mode: 'log-only' | 'enforce'
+  allow_ips?: string[]
+}
+export type Entry = { address: string; comment: string; enabled: boolean }
+export interface Policy {
+  schema_version: 1
+  name: string
+  enabled: boolean
+  rules: Rule[]
+  whitelist: Entry[]
+  update: {
+    enabled: boolean
+    source: 'github' | 'gitee' | 'github-v2'
+    frequency: 'daily' | 'weekly'
+    time: string
+  }
+}
+export const sample = example as Policy
+export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x))
+export function emptyPolicy(): Policy {
+  return {
+    schema_version: 1,
+    name: '新建策略',
+    enabled: true,
+    rules: [],
+    whitelist: [],
+    update: clone(sample.update),
+  }
+}
+export const regionNames = (r: Rule) => r.regions.flatMap((g) => g.cities ?? [g.province])
+export const splitList = (s: string) =>
+  s.trim()
+    ? s
+        .trim()
+        .split(/[,，\n]/)
+        .map((part) => part.trim())
+    : []
+export const serialize = (p: Policy) => JSON.stringify(p, null, 2) + '\n'
+export const fileLimit = 2 * 1024 * 1024
+
+const shape = new Ajv({ strict: true }).compile<Policy>(schema)
+function explain(e: ErrorObject): string {
+  const at = e.instancePath || '策略'
+  const field = e.params.missingProperty ?? e.params.additionalProperty
+  if (e.instancePath.endsWith('/ports') || e.instancePath.includes('/ports/'))
+    return at + ' 请输入 1–65535 的端口或范围，使用逗号分隔且不重复'
+  if (e.instancePath.endsWith('/regions')) return at + ' 请至少选择一个允许地区'
+  if (e.instancePath.endsWith('/name')) return at + ' 名称不能为空，最长 64 个字符'
+  if (e.keyword === 'required') return at + ' 缺少字段 ' + field
+  if (e.keyword === 'additionalProperties') return at + ' 存在未知字段 ' + field
+  if (e.keyword === 'uniqueItems') return at + ' 存在重复项'
+  if (e.keyword === 'maxItems') return at + ' 最多允许 ' + e.params.limit + ' 项'
+  if (e.keyword === 'enum') return at + ' 仅支持 ' + e.params.allowedValues.join('、')
+  return at + ' 格式不符合策略规范 v1'
+}
+
+// IPv4 的网络前缀必须对齐。单 IP 与同一地址的 /32 视为重复。
+function normalized(ip: string) {
+  const [addr, mask = '32', ...extra] = ip.split('/')
+  const parts = addr.split('.')
+  if (
+    extra.length ||
+    !/^([1-9]|[12]\d|3[0-2])$/.test(mask) ||
+    parts.length !== 4 ||
+    parts.some((n) => !/^(0|[1-9]\d{0,2})$/.test(n) || +n > 255)
+  )
+    return
+  const value = parts.reduce((a, n) => a * 256 + Number(n), 0)
+  if (value % 2 ** (32 - Number(mask))) return
+  return addr + '/' + mask
+}
+function checkAddresses(items: string[], label: string) {
+  const seen = new Set<string>()
+  for (const ip of items) {
+    const key = normalized(ip)
+    if (!key) return label + '：请填写有效 IPv4 或对齐的 CIDR，禁止 /0（' + ip + '）'
+    if (seen.has(key)) return label + '：重复地址 ' + ip
+    seen.add(key)
+  }
+  // 两个 /1 及其他组合也不能拼成覆盖整个 IPv4 的白名单。
+  let end = 0
+  const spans = [...seen]
+    .map((cidr) => {
+      const [ip, mask] = cidr.split('/')
+      return [ip.split('.').reduce((a, n) => a * 256 + Number(n), 0), 2 ** (32 - Number(mask))]
+    })
+    .sort((a, b) => a[0] - b[0])
+  for (const [start, len] of spans) {
+    if (start > end) break
+    end = Math.max(end, start + len)
+  }
+  if (end === 2 ** 32) return label + '：不能放行整个 IPv4 地址空间'
+}
+type Interval = { lo: number; hi: number; rule: Rule }
+function interval(port: string) {
+  const [lo, hi = lo] = port.split('-').map(Number)
+  return { lo, hi }
+}
+export function validate(value: unknown): string[] {
+  if (!shape(value)) return [explain(shape.errors![0])]
+  const errors: string[] = []
+  const ids = new Set()
+  const ranges: Record<Protocol, Interval[]> = { tcp: [], udp: [] }
+  const global = value.whitelist.filter((e) => e.enabled).map((e) => e.address)
+  const error = checkAddresses(
+    value.whitelist.map((e) => e.address),
+    '全局白名单',
+  )
+  if (error) errors.push(error)
+  for (const rule of value.rules) {
+    if (ids.has(rule.id)) errors.push('规则 ID 重复：' + rule.id)
+    ids.add(rule.id)
+    const provinces = new Set()
+    for (const g of rule.regions) {
+      if (!byProvince.has(g.province) || g.cities?.some((c) => !byProvince.get(g.province)!.includes(c)))
+        errors.push(rule.name + ' 的省市不存在或不匹配：' + g.province)
+      if (provinces.has(g.province)) errors.push(rule.name + ' 的省份重复：' + g.province)
+      provinces.add(g.province)
+    }
+    if (rule.allow_ips?.length) {
+      const err = checkAddresses([...global, ...rule.allow_ips], rule.name + ' 的白名单')
+      if (err) errors.push(err)
+    }
+    for (const port of rule.ports) {
+      const { lo, hi } = interval(port)
+      if (lo > hi || hi > 65535) errors.push(rule.name + ' 的端口超出范围或起止颠倒：' + port)
+      for (const proto of rule.protocols) {
+        const hit = ranges[proto].find(
+          (r) => (r.rule === rule || (rule.enabled && r.rule.enabled)) && lo <= r.hi && hi >= r.lo,
+        )
+        if (hit)
+          errors.push(
+            rule.name +
+              ' 的 ' +
+              proto.toUpperCase() +
+              ' 端口 ' +
+              port +
+              ' 与「' +
+              hit.rule.name +
+              '」重叠',
+          )
+        ranges[proto].push({ lo, hi, rule })
+      }
+    }
+    if (errors.length > 10) break
+  }
+  if (new Blob([serialize(value)]).size > fileLimit) errors.push('策略文件不能超过 2 MB')
+  return [...new Set(errors)]
+}
+export function warnings(p: Policy) {
+  const notes: string[] = []
+  const active = p.rules.filter((r) => r.enabled)
+  if (!p.enabled) notes.push('整份策略已停用。')
+  if (!active.length) notes.push('没有启用的访问规则。')
+  if (!p.whitelist.some((e) => e.enabled)) notes.push('未启用全局白名单，请确认管理员可从其他途径访问。')
+  if (p.whitelist.some((e) => e.enabled && /^(192\.0\.2|198\.51\.100|203\.0\.113)\./.test(e.address)))
+    notes.push('白名单含文档示例地址，部署前请替换为实际公网出口。')
+  if (
+    active.some(
+      (r) =>
+        r.protocols.includes('tcp') &&
+        r.ports.some((port) => {
+          const { lo, hi } = interval(port)
+          return lo <= 22 && hi >= 22
+        }),
+    )
+  )
+    notes.push('涉及 TCP 22 端口，请确认 SSH 管理通道可用。')
+  return notes
+}
+export function parsePolicy(text: string): Policy {
+  let data: unknown
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ''))
+  } catch {
+    throw Error('JSON 解析失败，请检查文件语法')
+  }
+  if ((data as Policy | null)?.schema_version !== 1)
+    throw Error('仅支持 schema_version 为 1 的 GeoGate 策略文件')
+  const errors = validate(data)
+  if (errors.length) throw Error(errors[0])
+  return data as Policy
+}

@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "name": "示例策略",
+  "enabled": true,
+  "whitelist": [
+    {
+      "address": "192.0.2.10/32",
+      "comment": "办公网络（示例）",
+      "enabled": true
+    },
+    {
+      "address": "198.51.100.20/32",
+      "comment": "运维跳板机（示例）",
+      "enabled": true
+    }
+  ],
+  "rules": [
+    {
+      "id": "rule-001",
+      "name": "管理后台",
+      "enabled": true,
+      "protocols": [
+        "tcp"
+      ],
+      "ports": [
+        "8080",
+        "8443"
+      ],
+      "regions": [
+        {
+          "province": "浙江省",
+          "cities": [
+            "杭州市",
+            "宁波市"
+          ]
+        }
+      ],
+      "mode": "enforce"
+    },
+    {
+      "id": "rule-002",
+      "name": "Web 服务",
+      "enabled": true,
+      "protocols": [
+        "tcp"
+      ],
+      "ports": [
+        "80",
+        "443"
+      ],
+      "regions": [
+        {
+          "province": "北京市",
+          "all_cities": true
+        },
+        {
+          "province": "上海市",
+          "all_cities": true
+        },
+        {
+          "province": "广东省",
+          "cities": [
+            "广州市",
+            "深圳市"
+          ]
+        }
+      ],
+      "mode": "enforce"
+    },
+    {
+      "id": "rule-003",
+      "name": "数据库访问",
+      "enabled": true,
+      "protocols": [
+        "tcp"
+      ],
+      "ports": [
+        "3306"
+      ],
+      "regions": [
+        {
+          "province": "浙江省",
+          "cities": [
+            "杭州市"
+          ]
+        }
+      ],
+      "mode": "enforce"
+    },
+    {
+      "id": "rule-004",
+      "name": "DNS 服务",
+      "enabled": true,
+      "protocols": [
+        "udp"
+      ],
+      "ports": [
+        "53"
+      ],
+      "regions": [
+        {
+          "province": "江苏省",
+          "cities": [
+            "南京市",
+            "苏州市"
+          ]
+        }
+      ],
+      "mode": "log-only"
+    },
+    {
+      "id": "rule-005",
+      "name": "测试环境",
+      "enabled": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "ports": [
+        "9000-9010"
+      ],
+      "regions": [
+        {
+          "province": "上海市",
+          "all_cities": true
+        }
+      ],
+      "mode": "log-only"
+    }
+  ],
+  "update": {
+    "enabled": true,
+    "source": "github",
+    "frequency": "daily",
+    "time": "03:00"
+  }
+}

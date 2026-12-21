@@ -1,0 +1,179 @@
+import test from 'node:test'
+import { nextTick } from 'vue'
+import { useProfiles } from '../src/profiles'
+import assert from 'node:assert/strict'
+import { clone, emptyPolicy, parsePolicy, serialize, validate, sample, warnings } from '../src/policy'
+import { provinces, matchesArea } from '../src/areas'
+
+test('示例可无损导入导出，兼容 UTF-8 BOM', () => {
+  assert.deepEqual(parsePolicy('\uFEFF' + serialize(sample)), sample)
+  assert.deepEqual(parsePolicy(serialize(emptyPolicy())), emptyPolicy())
+})
+test('语法、版本、未知字段和类型错误不可导入', () => {
+  for (const text of [
+    '{',
+    'null',
+    '[]',
+    '{"schema_version":99}',
+    JSON.stringify({ ...sample, custom: true }),
+    JSON.stringify({ ...sample, enabled: 'true' }),
+  ]) {
+    assert.throws(() => parsePolicy(text))
+  }
+})
+test('全省、直辖市、拼音搜索和跨省检查', () => {
+  assert.equal(provinces.length, 31)
+  assert(matchesArea('杭州市', 'hangzhou'))
+  assert(matchesArea('杭州市', 'hz'))
+  const p = clone(sample)
+  p.rules[0].regions = [
+    { province: '广东省', all_cities: true },
+    { province: '天津市', all_cities: true },
+  ]
+  assert.deepEqual(validate(p), [])
+  p.rules[0].regions = [{ province: '浙江省', cities: ['广州市'] }]
+  assert.match(validate(p)[0], /省市/)
+  p.rules[0].regions = [{ province: '台湾省', all_cities: true }]
+  assert.match(validate(p)[0], /省市/)
+})
+test('拒绝重复 ID、空地区和重复省份', () => {
+  const p = clone(sample)
+  p.rules[0].id = p.rules[1].id
+  assert.match(validate(p)[0], /ID/)
+  p.rules[0].regions = []
+  assert.match(validate(p)[0], /地区/)
+  p.rules[0].id = 'unique'
+  p.rules[0].regions = [
+    { province: '浙江省', all_cities: true },
+    { province: '浙江省', cities: ['杭州市'] },
+  ]
+  assert.match(validate(p)[0], /省份重复/)
+})
+test('同协议检查端口范围交集，停用后不占用端口', () => {
+  const p = clone(sample)
+  p.rules[0].ports = ['443-445']
+  assert.match(validate(p)[0], /重叠/)
+  p.rules[0].protocols = ['udp']
+  assert.deepEqual(validate(p), [])
+  p.rules[0].protocols = ['udp', 'tcp']
+  p.rules[0].enabled = false
+  assert.deepEqual(validate(p), [])
+  p.rules[0].ports = ['443-445', '444']
+  assert.match(validate(p)[0], /重叠/)
+})
+test('拒绝错误端口与越界，允许合法边界值', () => {
+  const p = clone(sample)
+  for (const port of ['0', '65536', '123-12', 'abc', '1.2', '8080;drop', '65535-65536', '-80']) {
+    p.rules[0].ports = [port]
+    assert.ok(validate(p).length, port)
+  }
+  p.rules[0].ports = ['1', '65535']
+  assert.deepEqual(validate(p), [])
+})
+test('验证 IPv4、CIDR 对齐、重复地址和全网放行', () => {
+  const p = clone(sample)
+  for (const ip of [
+    '1.2.3.256',
+    '192.0.2.3/24',
+    '::1',
+    '0.0.0.0/0',
+    '1.1.1.1/-1',
+    '127.00.0.1',
+    '1.1.1.1/33',
+    '198.51.100.20',
+  ]) {
+    p.whitelist[0].address = ip
+    assert.ok(validate(p).length, ip)
+  }
+  p.whitelist[0].address = '0.0.0.0/1'
+  p.rules[0].allow_ips = ['128.0.0.0/1']
+  assert.match(validate(p)[0], /整个 IPv4/)
+})
+test('SSH 和示例地址给出部署提示', () => {
+  const p = clone(sample)
+  p.rules[0].ports = ['20-23']
+  assert.deepEqual(validate(p), [])
+  assert.match(warnings(p).join(''), /SSH/)
+  assert.match(warnings(p).join(''), /示例/)
+})
+test('更新时间格式、协议和执行模式受限', () => {
+  const p = clone(sample)
+  p.update.time = '25:00'
+  assert.ok(validate(p).length)
+  for (const patch of [
+    { protocols: ['icmp'] },
+    { mode: 'accept' },
+    { regions: [{ province: '江苏省', all_cities: true, cities: ['苏州市'] }] },
+  ]) {
+    assert.ok(validate({ ...sample, rules: [{ ...sample.rules[0], ...patch }] }).length)
+  }
+})
+
+function store(raw: string | null = null) {
+  return {
+    raw,
+    blocked: false,
+    getItem() {
+      return this.raw
+    },
+    setItem(_key: string, value: string) {
+      if (this.blocked) throw Error('QuotaExceededError')
+      this.raw = value
+    },
+  }
+}
+test('本地存储被禁用或损坏时保留原存档，允许内存编辑', async () => {
+  const unavailable = useProfiles(() => {
+    throw Error('SecurityError')
+  })
+  assert.ok(unavailable.storageError.value)
+  for (const raw of [
+    '{',
+    '{"version":2}',
+    '{"version":1,"active":"a","profiles":[{"id":"a","policy":{}}]}',
+  ]) {
+    const disk = store(raw)
+    const local = useProfiles(() => disk)
+    local.state.value.enabled = false
+    await nextTick()
+    assert.ok(local.storageError.value)
+    assert.equal(local.unsaved.value, true)
+    assert.equal(disk.raw, raw)
+  }
+})
+test('配额不足后可重试，保存成功前不会覆盖旧版本', async () => {
+  const disk = store()
+  const local = useProfiles(() => disk)
+  const old = disk.raw
+  disk.blocked = true
+  local.state.value.name = '业务环境'
+  await nextTick()
+  assert.ok(local.storageError.value)
+  assert.equal(disk.raw, old)
+  disk.blocked = false
+  local.persist()
+  assert.equal(local.unsaved.value, false)
+  assert.equal(useProfiles(() => disk).state.value.name, '业务环境')
+})
+test('多个标签页不静默覆盖已写入的更改', async () => {
+  const disk = store()
+  const first = useProfiles(() => disk),
+    second = useProfiles(() => disk)
+  first.state.value.name = '版本一'
+  await nextTick()
+  second.state.value.name = '版本二'
+  await nextTick()
+  assert.match(second.storageError.value, /其他标签页/)
+  assert.equal(useProfiles(() => disk).state.value.name, '版本一')
+  assert.equal(second.state.value.name, '版本二')
+})
+test('拒绝重名，删除最后一份策略后保持可编辑空白状态', async () => {
+  const disk = store()
+  const p = useProfiles(() => disk)
+  assert.equal(p.add(clone(sample)), false)
+  p.removeProfile(p.activeId.value)
+  await nextTick()
+  const restored = useProfiles(() => disk)
+  assert.equal(restored.profiles.value.length, 1)
+  assert.deepEqual(restored.state.value, emptyPolicy())
+})

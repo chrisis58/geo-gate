@@ -1,0 +1,33 @@
+{
+  "name": "geo-gate",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "tsx --test tests/policy.test.ts",
+    "test:browser": "node tests/browser.mjs",
+    "format": "prettier --write src tests vite.config.ts",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.94.0",
+    "@vant/area-data": "^2.2.0",
+    "ajv": "^8.17.1",
+    "pinyin-pro": "^3.27.0",
+    "vue": "^3.5.20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@vitejs/plugin-vue": "^6.0.1",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.5",
+    "vite-plugin-singlefile": "^2.3.0",
+    "vue-tsc": "^3.0.6"
+  }
+}
