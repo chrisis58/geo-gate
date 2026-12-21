@@ -1,36 +1,57 @@
 # GeoGate
 
-按中国大陆省市和IPv4、IPv6 白名单限制 Linux 本机的 TCP、UDP 端口。使用静态 Web 页面编辑策略，手动把 `policy.json` 上传到服务器。服务器通过 Netlink 原子更新 nftables 专用表 `inet geo_gate_filter`，无需运行管理端口。
+GeoGate 按中国大陆省市或 IP 白名单限制 Linux 本机 TCP、UDP 端口的入站访问，支持 IPv4 和 IPv6。例如，管理后台允许杭州用户和运维跳板机访问，数据库只允许指定 IP 访问。
 
-## 快速开始
+浏览器在本地保存多份策略。手动上传 `policy.json` 并应用后，服务器根据 ip2region 地址库和白名单更新 nftables 专用表 `inet geo_gate_filter`。无需开放管理端口。
 
-按服务器架构下载 `geogate-linux-amd64`（x86_64）或 `geogate-linux-arm64`（aarch64）。每个文件都是完整的静态 Go 程序，安装后统一使用 `geogate`。要求 Linux 内核支持 nftables，系统使用 systemd。安装和规则管理需要 root。在线获取 IP 库需要可用的 HTTPS 和系统 CA 证书。
+## 配置策略
+
+用浏览器打开静态控制台（[从源码构建](#从源码构建)），新建策略或导入[示例策略](examples/scoped-whitelist.json)。请将示例地址替换为真实出口 IP。
+
+在 **访问规则 → 添加规则 → 执行模式** 中选择如何处理外部新连接。
+
+| 执行模式 | 生效方式 |
+| --- | --- |
+| 仅记录日志 | 对未匹配地区和白名单的来源限速记录，不拦截 |
+| 拦截 | 允许匹配地区或白名单的来源，其余丢弃 |
+| 仅白名单 | 只允许白名单来源，跳过地域匹配 |
+
+在 **IP 白名单** 中选择「指定规则」或「全部规则」。后者也适用于以后新增的规则。首次创建仅白名单规则时，若尚无授权地址，先取消「启用规则」并保存，添加授权后再启用。
+
+点击「配置校验」，导出并上传 `policy.json`。**每次部署都会替换整份策略。** 如果涉及 SSH，先核对管理端口的白名单，保留当前会话和云控制台入口。
+
+## 部署到 Linux
+
+服务器需要 systemd、内核 nftables 支持和 root 权限，无需安装 Go、Python 或 `nft` 命令行工具。将对应架构的程序与同版本的 `SHA256SUMS` 放在同一目录。以下以 x86_64 为例，aarch64 请将 `amd64` 换成 `arm64`。
 
 ```bash
-# x86_64 示例，使用同一版本的 SHA256SUMS 核对下载文件
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x geogate-linux-amd64
-sudo ./geogate-linux-amd64 install
-sudo geogate doctor
+sha256sum --check --ignore-missing SHA256SUMS &&
+  chmod +x geogate-linux-amd64 &&
+  sudo ./geogate-linux-amd64 install &&
+  sudo geogate doctor
 ```
 
-打开 [Web 策略配置器](web/README.md)，选择地域匹配协议栈。在「IP 白名单」中填写真实运维出口地址，指定适用规则或授权全部规则。地域规则可先设为仅日志。仅白名单模式会直接拦截未授权的新连接，请事先核对生效地址。手动上传 JSON。保留当前 SSH 会话和云控制台入口。
+首次安装不会加载策略。进入 `policy.json` 所在目录，检查通过后再应用。地域规则默认联网获取地址库，纯白名单策略可离线运行。
 
 ```bash
-geogate validate --policy policy.json
-sudo geogate check --policy policy.json
-sudo geogate apply --policy policy.json
+geogate validate --policy policy.json &&
+  sudo geogate check --policy policy.json &&
+  sudo geogate apply --policy policy.json
 ```
 
-**请在 60 秒内执行终端输出的 `sudo geogate confirm gen-...` 命令，超时自动回滚。** 可以直接在当前会话确认。核对日志并验证新连接后，再将模式改为拦截、导出并重复部署。
+**`apply` 立即生效。请在 60 秒内执行终端打印的 `sudo geogate confirm …` 命令，否则自动回滚。** 可在当前会话确认。用 `sudo geogate status` 查看倒计时和确认命令，或用 `sudo geogate rollback` 立即撤销试用。
 
-- [服务端安装、运维、卸载与 WSL 测试](server/README.md)
-- [架构与社区参考项目](ARCHITECTURE.md)
-- [JSON v1](schemas/policy-v1.schema.json) 与[按规则授权示例](examples/scoped-whitelist.json)、[双栈示例](examples/dual-stack.json)，[旧版 IPv4 示例](examples/policy.json)仍可直接导入
-- [第三方声明](server/NOTICES.txt)，可用 `geogate licenses` 离线查看
+地域规则建议先用「仅记录日志」，用 `sudo journalctl -k -g 'geo-gate '` 查看未匹配来源，再切换到「拦截」并重新部署。确认后，systemd 按策略设置定时更新地址库和规则。
 
-## 构建
+GeoGate 放行回环及已建立、关联的连接。未配置的端口和转发到容器的流量不受它控制。云安全组、UFW 和 firewalld 仍可独立拦截访问。
 
-使用 Go 1.25.1 或更新版本，从项目根目录执行 `bash scripts/build.sh`。程序与 SHA256SUMS 写入 `dist/`，不需要在目标服务器安装 Go、Python、nft、iptables 或 Bash。运行 `go test ./...` 和 `go vet ./...` 可在 Linux 完成开发检查。
+## 从源码构建
 
-Python 参考实现保存在 `reference/python/`，用于回归对照，不随 Go 安装包部署。两个版本共用专用表名，不要混装。旧版用户请先阅读[迁移说明](server/README.md)。
+在仓库根目录按需构建。服务端需要 Go 1.25.1+，控制台需要 npm 和 Node.js（20.19.x 或 22.12+）。
+
+```bash
+bash scripts/build.sh                     # dist/ 下的 Linux 程序、压缩包和校验文件
+(cd web && npm ci && npm run build)       # 用浏览器打开 web/dist/index.html
+```
+
+[控制台与本地存储](web/README.md) · [离线部署、迁移与卸载](server/README.md) · [架构与参考项目](ARCHITECTURE.md) · [策略格式](schemas/policy-v1.schema.json) · [第三方声明](server/NOTICES.txt)
