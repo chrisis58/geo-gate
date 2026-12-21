@@ -150,7 +150,7 @@ func queue(c *nft.Conn, p plan, owner string, present bool) error {
 				payload(expr.PayloadBaseNetworkHeader, offset, s.KeyType.Bytes),
 				&expr.Lookup{SourceRegister: 1, SetName: name, SetID: s.ID}, accept())
 		}
-		if g.Mode == "enforce" {
+		if g.Mode != "log-only" {
 			add(gate, &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictDrop})
 		} else {
 			add(gate, &expr.Limit{Type: expr.LimitTypePkts, Rate: 5, Unit: expr.LimitTimeSecond, Burst: 10},

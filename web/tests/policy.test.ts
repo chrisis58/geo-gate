@@ -2,7 +2,17 @@ import test from 'node:test'
 import { nextTick } from 'vue'
 import { useProfiles } from '../src/profiles'
 import assert from 'node:assert/strict'
-import { clone, emptyPolicy, parsePolicy, serialize, validate, sample, warnings } from '../src/policy'
+import {
+  applicable,
+  withoutRule,
+  clone,
+  emptyPolicy,
+  parsePolicy,
+  serialize,
+  validate,
+  sample,
+  warnings,
+} from '../src/policy'
 import { provinces, matchesArea } from '../src/areas'
 import serverRegions from '../../server/regions.json'
 
@@ -214,4 +224,50 @@ test('IPv6 压缩、主机位、双栈重复与协议栈兼容', () => {
   p.ip_stack = 'ipv4'
   assert.deepEqual(validate(p), [])
   assert.ok(validate({ ...p, ip_stack: 'auto' }).length)
+})
+test('老策略和浏览器存档合并规则白名单，保留作用域及 IPv6 等价写法', () => {
+  const p = clone(sample)
+  delete p.whitelist[0].scope
+  p.rules[0].allow_ips = ['2001:db8::a', '192.0.2.60']
+  p.rules[1].allow_ips = ['2001:0db8::a/128']
+  const next = parsePolicy(serialize(p))
+  assert.deepEqual(next.whitelist[2].rule_ids, [p.rules[0].id, p.rules[1].id])
+  assert.equal(next.whitelist[0].scope, 'all')
+  assert.equal(next.rules[0].allow_ips, undefined)
+  const local = useProfiles(() =>
+    store(JSON.stringify({ version: 1, active: 'x', profiles: [{ id: 'x', policy: p }] })),
+  )
+  assert.deepEqual(local.state.value, next)
+  const dropped = withoutRule(next, p.rules[0].id)
+  assert.equal(dropped.whitelist.length, 3)
+  assert.deepEqual(dropped.whitelist[2].rule_ids, [p.rules[1].id])
+  assert.equal(applicable(dropped, p.rules[2].id).length, 2)
+})
+test('按规则检查授权、全网覆盖、空白名单及无效引用', () => {
+  const p = clone(sample)
+  const [a, b] = p.rules
+  a.mode = 'whitelist-only'
+  a.regions = []
+  const entry = p.whitelist[0]
+  p.whitelist = [entry]
+  entry.scope = 'selected'
+  entry.rule_ids = [a.id, b.id]
+  assert.deepEqual(validate(p), [])
+  assert.equal(applicable(p, p.rules[2].id).length, 0)
+  for (const ids of [[], [a.id, a.id], ['bad'], [b.id]]) {
+    entry.rule_ids = ids
+    assert.ok(validate(p).length)
+  }
+  entry.rule_ids = [a.id]
+  entry.enabled = false
+  assert.ok(validate(p).length)
+  entry.enabled = true
+  entry.scope = 'all'
+  assert.ok(validate(p).length)
+  entry.scope = 'selected'
+  entry.address = '::/1'
+  p.whitelist.push({ ...entry, address: '8000::/1', rule_ids: [b.id] })
+  assert.deepEqual(validate(p), [])
+  p.whitelist[1].rule_ids = [a.id]
+  assert.match(validate(p)[0], /整个 IPv6/)
 })

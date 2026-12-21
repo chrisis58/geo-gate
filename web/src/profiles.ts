@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue'
-import { clone, emptyPolicy, sample, validate, type Policy } from './policy'
+import { clone, emptyPolicy, sample, validate, unifyWhitelist, type Policy } from './policy'
 
 export const profileKey = 'geo-gate.profiles.v1'
 type Profile = { id: string; policy: Policy }
@@ -27,6 +27,7 @@ export function decodeWorkspace(raw: string): Workspace {
       names.has(p.policy.name.trim())
     )
       throw Error('无效的 Profile')
+    p.policy = unifyWhitelist(p.policy)
     ids.add(p.id)
     names.add(p.policy.name.trim())
   }

@@ -164,8 +164,10 @@ type inputs struct{ v4, v6 string }
 
 func build(p Policy, input inputs, dir string, strict bool) (snapshot, string, error) {
 	sn := snapshot{Policy: p}
-	if len(p.active()) == 0 {
-		return sn, "", nil
+	if !p.needsDatabase() {
+		var err error
+		sn.Plan, err = compile(p, nil)
+		return sn, "", err
 	}
 	if input != (inputs{}) && ((input.v4 != "") != (p.IPStack != "ipv6") || (input.v6 != "") != (p.IPStack != "ipv4")) {
 		return sn, "", fmt.Errorf("本地库必须与 %s 对应，IPv4 用 --input，IPv6 用 --input-v6，双栈需同时提供", p.IPStack)

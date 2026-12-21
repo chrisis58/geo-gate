@@ -716,6 +716,90 @@ tbody tr:hover {
   height: 16px;
   stroke-width: 2;
 }
+.mode.whitelist-only {
+  color: #7042bd;
+}
+.scopes .all-scope {
+  color: #215cc8;
+  background: #edf4ff;
+  gap: 5px;
+}
+.scopes .all-scope svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.scopes {
+  padding: 7px 0;
+}
+.scope-field {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.scope-field legend {
+  font-weight: 500;
+  padding: 0;
+}
+.scope-tabs {
+  display: flex;
+  gap: 24px;
+  margin: 12px 0;
+}
+.scope-tabs input[type='radio'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.rule-selector {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.choice-header,
+.grant-info {
+  background: #f6f9fe;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: #526784;
+}
+.choice-header input {
+  margin-top: 7px;
+  width: 100%;
+}
+.choice-list {
+  max-height: 210px;
+  overflow: auto;
+}
+.choice-list .hint {
+  margin: 12px;
+}
+.choice {
+  padding: 11px 12px;
+  border-top: 1px solid var(--line);
+}
+.choice:has(input:checked) {
+  background: #f2f7ff;
+}
+.choice code {
+  font-size: 12px;
+  text-align: right;
+  color: var(--muted);
+  margin-left: auto;
+  max-width: 47%;
+}
+.grant-info {
+  border-radius: 8px;
+}
+.grant-info .muted {
+  display: inline-block;
+  margin-left: 10px;
+}
+.grant-addresses {
+  font-family: Consolas, monospace;
+  margin-top: 5px;
+}
 .mode.enforce {
   color: #079567;
 }

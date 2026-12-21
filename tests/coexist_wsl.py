@@ -19,7 +19,7 @@ from lifecycle_wsl import CLI, BINARY, STATE, DB6, EXAMPLE, SAMPLE, TABLE, clean
 NET6 = "2001:db8:1::"
 HOST = "192.0.2.1"
 ALLOWED, OTHER = "192.0.2.2", "192.0.2.3"
-OPEN, CLOSED = 45881, 45882
+OPEN, CLOSED, ONLY = 45881, 45882, 45883
 ROOT = Path("/run/gg-test")
 
 
@@ -52,6 +52,7 @@ def ufw():
     run("ufw", "default", "deny", "incoming")
     for proto in ("tcp", "udp"):
         run("ufw", "allow", f"{OPEN}/{proto}")
+        run("ufw", "allow", f"{ONLY}/{proto}")
         run("ufw", "deny", f"{CLOSED}/{proto}")
     run("ufw", "--force", "enable")
     print(run("ufw", "version").splitlines()[0], run("ufw", "status").splitlines()[0])
@@ -86,6 +87,7 @@ def firewalld(stack, packages):
     print("firewalld", run("firewall-cmd", "--version"), run("firewall-cmd", "--state"))
     for proto in ("tcp", "udp"):
         run("firewall-cmd", "--permanent", f"--add-port={OPEN}/{proto}")
+        run("firewall-cmd", "--permanent", f"--add-port={ONLY}/{proto}")
     run("firewall-cmd", "--reload")
     assert "inet firewalld" in run("nft", "list", "tables")
     return ["firewall-cmd", "--reload"]
@@ -117,13 +119,13 @@ def network(stack):
     run("ip", "addr", "add", HOST + "/24", "dev", "ggsrv")
     run("ip", "-6", "addr", "add", NET6 + "1/64", "dev", "ggsrv", "nodad")
     run("ip", "link", "set", "ggsrv", "up")
-    for i in range(2, 8):
+    for i in range(2, 9):
         run(*prefix, "ip", "-6", "addr", "add", NET6 + str(i) + "/64", "dev", "ggclient", "nodad")
-    for host in (ALLOWED, OTHER, "192.0.2.4", "192.0.2.5", "192.0.2.6"):
+    for host in (f"192.0.2.{n}" for n in range(2, 9)):
         run(*prefix, "ip", "addr", "add", host + "/24", "dev", "ggclient")
     run(*prefix, "ip", "link", "set", "ggclient", "up")
     for host, family in ((HOST, socket.AF_INET), (NET6 + "1", socket.AF_INET6)):
-        for port in (OPEN, CLOSED):
+        for port in (OPEN, CLOSED, ONLY):
             for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                 sock = socket.socket(family, kind)
                 sock.bind((host, port))
@@ -174,6 +176,8 @@ def exercise(stack, args):
     probe(ALLOWED, CLOSED, False)
     probe(NET6 + "3", OPEN, True)
     probe(NET6 + "2", CLOSED, False)
+    probe(NET6 + "4", ONLY, True)
+    probe("192.0.2.4", ONLY, True)
     before = foreign_rules()
     run(CLI, "enable")
     assert before == foreign_rules()
@@ -196,6 +200,12 @@ def exercise(stack, args):
     for host, ok in [(2, True), (3, False), (4, True), (5, True), (6, False), (7, True)]:
         probe(NET6 + str(host), OPEN, ok)
     probe(NET6 + "2", CLOSED, False)
+    # Only rule: global passes, city alone fails, selected grants stay scoped.
+    for net in ("192.0.2.", NET6):
+        probe(net + "7", OPEN, True)
+        probe(net + "8", OPEN, True)
+        for n, ok in [(2, True), (3, False), (4, False), (6, True), (7, False), (8, True)]:
+            probe(net + str(n), ONLY, ok)
     run(*reload_cmd)
     print("after manager reload, GeoGate present:", TABLE in run("nft", "list", "tables"))
     reloaded = foreign_rules()
@@ -205,12 +215,16 @@ def exercise(stack, args):
     probe(ALLOWED, CLOSED, False)
     probe(NET6 + "4", OPEN, True)
     probe(NET6 + "3", OPEN, False)
+    probe(NET6 + "4", ONLY, False)
+    probe("192.0.2.6", ONLY, True)
     run("nft", "delete", "table", *TABLE.split())
     run(CLI, "reconcile")
     assert reloaded == foreign_rules()
     probe(OTHER, OPEN, False)
     probe(NET6 + "3", OPEN, False)
+    probe(NET6 + "7", ONLY, False)
     run(CLI, "disable")
+    probe(NET6 + "4", ONLY, True)
     probe(NET6 + "3", OPEN, True)
     probe(NET6 + "2", CLOSED, False)
     assert reloaded == foreign_rules()
@@ -250,7 +264,13 @@ if __name__ == "__main__":
                 policy["whitelist"] = [dict(address=ALLOWED, enabled=True, comment="")]
                 policy["ip_stack"] = "dual"
                 policy["whitelist"].append(dict(address=NET6 + "2", enabled=True, comment=""))
-                policy["rules"][0]["allow_ips"] = [NET6 + "7/128"]
+                geo = policy["rules"][0]["id"]
+                policy["rules"].append(dict(id="private", name="Private", protocols=["tcp", "udp"],
+                                            ports=[str(ONLY)], mode="whitelist-only", regions=[], enabled=True))
+                for net in ("192.0.2.", NET6):
+                    for n, ids in [(3, ["private"]), (6, ["private"]), (7, [geo]), (8, [geo, "private"])]:
+                        policy["whitelist"].append(dict(address=net + str(n), enabled=n != 3,
+                                                        scope="selected", rule_ids=ids, comment=""))
                 policy["update"]["enabled"] = False
                 db = Path(tmp) / "ips"
                 db.write_text(SAMPLE.replace("1.1.12.0|255.255.255.255",

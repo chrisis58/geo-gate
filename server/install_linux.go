@@ -40,7 +40,7 @@ func runSystem(program string, args ...string) (string, error) {
 func system(program string, args ...string) error { _, e := runSystem(program, args...); return e }
 func ctl(args ...string) error                    { return system("systemctl", args...) }
 func timerText(p Policy) string {
-	if !p.Update.Enabled || len(p.active()) == 0 {
+	if !p.Update.Enabled || !p.needsDatabase() {
 		return ""
 	}
 	day := ""

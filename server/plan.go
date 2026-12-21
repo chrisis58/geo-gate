@@ -216,7 +216,7 @@ func compile(p Policy, data map[family]regions) (plan, error) {
 		return out, e
 	}
 	for i, r := range rules {
-		extra, err := addList(fmt.Sprintf("extra_%d", i), r.Extra)
+		extra, err := addList(fmt.Sprintf("extra_%d", i), p.selected(r))
 		if err != nil {
 			return out, err
 		}
@@ -260,7 +260,7 @@ func (p plan) preview() string {
 		for _, name := range g.Sets {
 			fmt.Fprintf(&b, "        %s saddr @%s accept\n", keywords[name], name)
 		}
-		if g.Mode == "enforce" {
+		if g.Mode != "log-only" {
 			b.WriteString("        counter drop\n")
 		} else {
 			fmt.Fprintf(&b, "        limit rate 5/second burst 10 packets log prefix \"geo-gate %s: \"\n", g.ID)

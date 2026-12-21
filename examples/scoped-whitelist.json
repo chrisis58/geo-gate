@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "按规则授权示例",
+  "ip_stack": "dual",
+  "enabled": true,
+  "whitelist": [
+    {
+      "address": "192.0.2.10",
+      "scope": "all",
+      "comment": "跳板机（请替换）",
+      "enabled": true
+    },
+    {
+      "address": "2001:db8::10",
+      "scope": "selected",
+      "rule_ids": ["admin", "db"],
+      "comment": "运维（请替换）",
+      "enabled": true
+    },
+    {
+      "address": "192.0.2.20",
+      "scope": "selected",
+      "rule_ids": ["db"],
+      "comment": "数据库维护（请替换）",
+      "enabled": true
+    }
+  ],
+  "rules": [
+    {
+      "id": "admin",
+      "name": "管理后台",
+      "enabled": true,
+      "ports": ["8080"],
+      "protocols": ["tcp"],
+      "regions": [{"province": "浙江省", "cities": ["杭州市"]}],
+      "mode": "enforce"
+    },
+    {
+      "id": "db",
+      "name": "数据库",
+      "enabled": true,
+      "ports": ["3306"],
+      "protocols": ["tcp"],
+      "regions": [],
+      "mode": "whitelist-only"
+    }
+  ],
+  "update": {"enabled": true, "source": "github", "frequency": "daily", "time": "03:00"}
+}

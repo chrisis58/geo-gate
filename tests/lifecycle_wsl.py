@@ -174,6 +174,25 @@ def exercise(directory):
         assert live == run("nft", "-s", "list", "table", *TABLE.split())
         upload.write_text(json.dumps(policy))
         verify("IPv6 only and recovery of both families", True)
+        # No address database or IP refresh timer should be required here.
+        private = dict(policy, rules=[dict(policy["rules"][0], mode="whitelist-only", regions=[])])
+        private["whitelist"] = [dict(address="2001:db8::9", enabled=True, comment="",
+                                     scope="selected", rule_ids=[private["rules"][0]["id"]])]
+        upload.write_text(json.dumps(private))
+        assert not run(CLI, "timer", "--policy", upload)
+        run(CLI, "check", "--policy", upload)
+        private_id = run(CLI, "apply", "--policy", upload).split()[-1]
+        run(CLI, "confirm", private_id)
+        assert not (UNITS / TIMER).exists()
+        assert not list((STATE / private_id).glob("ipv*.txt"))
+        private_live = run("nft", "-s", "list", "table", *TABLE.split())
+        assert "region_" not in private_live and "ip6 saddr" in private_live and "drop" in private_live
+        run(CLI, "update")
+        run(CLI, "rollback")
+        run("systemctl", "is-active", TIMER)
+        assert live == run("nft", "-s", "list", "table", *TABLE.split())
+        upload.write_text(json.dumps(policy))
+        verify("whitelist only, no database, refresh timer restored on rollback", True)
         # Pause only our timer while deliberately injecting faults.
         run("systemctl", "stop", MONITOR)
         run("nft", "add", "chain", *TABLE.split(), "drift")

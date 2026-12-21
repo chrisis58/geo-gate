@@ -41,7 +41,7 @@ func TestMixedAddresses(t *testing.T) {
 	if p.IPStack != "ipv4" {
 		t.Fatal("legacy default")
 	}
-	p.Whitelist = append(p.Whitelist, Admin{"2001:db8::10", true, ""})
+	p.Whitelist = append(p.Whitelist, Admin{Address: "2001:db8::10", Enabled: true, Scope: "all"})
 	p.Rules[0].Extra = []string{"::1", "2001:db8:2::/64", "192.0.2.100"}
 	if err := p.validate(); err != nil {
 		t.Fatal(err)

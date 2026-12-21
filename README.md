@@ -1,6 +1,6 @@
 # GeoGate
 
-按中国大陆省市和管理员 IPv4、IPv6 白名单限制 Linux 本机的 TCP、UDP 端口。使用静态 Web 页面编辑策略，手动把 `policy.json` 上传到服务器。服务器通过 Netlink 原子更新 nftables 专用表 `inet geo_gate_filter`，无需运行管理端口。
+按中国大陆省市和IPv4、IPv6 白名单限制 Linux 本机的 TCP、UDP 端口。使用静态 Web 页面编辑策略，手动把 `policy.json` 上传到服务器。服务器通过 Netlink 原子更新 nftables 专用表 `inet geo_gate_filter`，无需运行管理端口。
 
 ## 快速开始
 
@@ -14,7 +14,7 @@ sudo ./geogate-linux-amd64 install
 sudo geogate doctor
 ```
 
-打开 [Web 策略配置器](web/README.md)，选择地域匹配协议栈，填写真实运维出口地址并将第一版策略设为仅日志。手动上传 JSON。保留当前 SSH 会话和云控制台入口。
+打开 [Web 策略配置器](web/README.md)，选择地域匹配协议栈。在「IP 白名单」中填写真实运维出口地址，指定适用规则或授权全部规则。地域规则可先设为仅日志。仅白名单模式会直接拦截未授权的新连接，请事先核对生效地址。手动上传 JSON。保留当前 SSH 会话和云控制台入口。
 
 ```bash
 geogate validate --policy policy.json
@@ -26,7 +26,7 @@ sudo geogate apply --policy policy.json
 
 - [服务端安装、运维、卸载与 WSL 测试](server/README.md)
 - [架构与社区参考项目](ARCHITECTURE.md)
-- [JSON v1](schemas/policy-v1.schema.json) 与[双栈示例](examples/dual-stack.json)，[旧版 IPv4 示例](examples/policy.json)仍可直接导入
+- [JSON v1](schemas/policy-v1.schema.json) 与[按规则授权示例](examples/scoped-whitelist.json)、[双栈示例](examples/dual-stack.json)，[旧版 IPv4 示例](examples/policy.json)仍可直接导入
 - [第三方声明](server/NOTICES.txt)，可用 `geogate licenses` 离线查看
 
 ## 构建

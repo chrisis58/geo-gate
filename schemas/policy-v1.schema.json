@@ -15,16 +15,26 @@
         "required": ["address","comment","enabled"],
         "properties": {
           "address": { "$ref": "#/definitions/address" },
+          "scope": { "enum": ["all","selected"], "default": "all" },
+          "rule_ids": { "type": "array", "minItems": 1, "maxItems": 200, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+          },
           "comment": { "type": "string", "maxLength": 120 },
           "enabled": { "type": "boolean" }
-        }
+        },
+        "if": { "properties": { "scope": { "const": "selected" } }, "required": ["scope"] },
+        "then": { "properties": { "rule_ids": {} }, "required": ["rule_ids"] },
+        "else": { "properties": { "rule_ids": false } }
       }
     },
     "rules": {
       "type": "array", "maxItems": 200,
       "items": {
         "type": "object", "additionalProperties": false,
-        "required": ["id","name","enabled","ports","protocols","regions","mode"],
+        "required": ["id","name","enabled","ports","protocols","mode"],
+        "if": { "properties": { "mode": { "const": "whitelist-only" } } },
+        "then": { "properties": { "regions": { "type": "array", "maxItems": 0 } } },
+        "else": { "properties": { "regions": { "type": "array", "minItems": 1 } }, "required": ["regions"] },
         "properties": {
           "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
           "name": { "$ref": "#/definitions/name" },
@@ -35,11 +45,11 @@
           "protocols": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true,
             "items": { "enum": ["tcp","udp"] }
           },
-          "mode": { "enum": ["enforce","log-only"] },
+          "mode": { "enum": ["enforce","log-only","whitelist-only"] },
           "allow_ips": { "type": "array", "uniqueItems": true, "maxItems": 100,
             "items": { "$ref": "#/definitions/address" }
           },
-          "regions": { "type": "array", "minItems": 1, "maxItems": 31, "items": {
+          "regions": { "type": "array", "maxItems": 31, "items": {
             "type": "object", "additionalProperties": false, "required": ["province"],
             "properties": {
               "province": { "$ref": "#/definitions/name" },

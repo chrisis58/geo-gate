@@ -29,7 +29,31 @@ sudo geogate doctor
 | `ipv4`（旧策略缺省值） | IPv4 | IPv6 只有白名单可通过 |
 | `ipv6` | IPv6 | IPv4 只有白名单可通过 |
 
-全局 `whitelist` 和规则内 `allow_ips` 都可混用 IPv4、IPv6 和网络前缀。单地址等同于 /32 或 /128。禁止 /0、覆盖整个地址族、主机位非零、IPv4 映射地址和带作用域的 IPv6。库外、保留或归属未知的 IP 不匹配地区。已知省份但城市未知的记录只能匹配该省整省规则。仅日志模式记录未匹配来源，不进行拦截。
+白名单 `whitelist` 可混用 IPv4、IPv6 和网络前缀。单地址等同于 /32 或 /128。禁止 /0、覆盖整个地址族、主机位非零、IPv4 映射地址和带作用域的 IPv6。库外、保留或归属未知的 IP 不匹配地区。已知省份但城市未知的记录只能匹配该省整省规则。仅日志模式记录未匹配来源，不进行拦截。
+
+## 白名单与执行模式
+
+白名单保存在策略顶层的 `whitelist`。每个地址可使用 `"scope": "all"` 授权所有受控规则（含以后新增的规则），或使用 `"scope": "selected"` 和非空的 `rule_ids` 数组指定规则。重复、无效和失去关联的规则 ID 均会被拒绝。禁用地址不参与放行。
+
+```json
+{
+  "address": "2001:db8::10",
+  "enabled": true,
+  "comment": "替换为实际出口地址",
+  "scope": "selected",
+  "rule_ids": ["admin", "db"]
+}
+```
+
+| 规则 mode | 对受控端口外部新连接的处理 |
+| --- | --- |
+| `enforce` | 匹配地区或适用白名单时放行，其余丢弃 |
+| `log-only` | 未匹配地区和适用白名单时限速记录，不拦截 |
+| `whitelist-only` | 只允许适用白名单，未匹配的 IPv4、IPv6 均丢弃 |
+
+仅白名单规则的 `regions` 省略或填空数组。每条已启用的仅白名单规则至少需要一个已启用的适用地址。若只授权一个地址族，另一个地址族的新连接将全部被该规则拦截。只启用此模式时，`generate`、`check` 和 `apply` 无需地址库。确认后不启动 IP 库更新定时器，开机恢复与完整性检查仍然生效。
+
+旧版 JSON v1 中省略 `scope` 且没有 `rule_ids` 的条目按全部规则处理。服务端继续读取旧规则的 `allow_ips`，仅授权该条规则。新版网页将其转换为统一格式。规则 ID 不变时，修改端口和协议也会相应改变授权范围。
 
 ## 预览与部署
 
@@ -54,7 +78,7 @@ sudo geogate apply --policy policy.json --input ipv4_source.txt --input-v6 ipv6_
 
 固定表名 `inet geo_gate_filter`。每台机器保存独立随机标识，对应表内一条空标记链。首次创建排斥同名表。替换时先删除本机标记链，再删表重建，所有操作在同一事务中提交。标记不匹配会阻止覆盖。请勿在专用表内写入其他规则。
 
-本表只挂接本机 input，优先放行已建立、关联与回环流量。新连接按 TCP/UDP 端口进入对应链，匹配管理员白名单、规则白名单或所选地区即可通过本表。仅日志模式限速记录其他来源，拦截模式丢弃其他来源，包含未匹配的 IPv6 新访问。其他端口、转发到容器的流量不在控制范围内。云安全组、UFW、firewalld 仍可独立拒绝访问。
+本表只挂接本机 input，优先放行已建立、关联与回环流量。新连接按 TCP/UDP 端口进入对应链，根据每条规则的执行模式和授权范围匹配来源。其他端口、转发到容器的流量不在控制范围内。云安全组、UFW、firewalld 仍可独立拒绝访问。
 
 `sudo geogate doctor` 只读检查环境、安装清单、定时器、快照、表归属和规则摘要。会尝试识别其他入站链、UFW 的 TCP/UDP 扩展和 firewalld 的端口条件。端口重叠是排查提示，不能推断所有接口、集合、路由及云安全组的最终效果。
 
@@ -99,4 +123,4 @@ sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private p
 sudo --preserve-env=GEOGATE_BINARY unshare --net --mount --propagation private python3 -I -B -u tests/coexist_wsl.py firewalld
 ```
 
-firewalld 可附加 `--packages /绝对路径` 指向独立解包的 Ubuntu 测试依赖。测试使用独立 D-Bus 和临时配置。当前 WSL2 内核缺少 nftables IPv6 FIB，测试副本使用 `IPv6_rpfilter=no`。两种管理器分开验证，覆盖 IPv4 和 IPv6 的 TCP、UDP 实际收发。
+firewalld 可附加 `--packages /绝对路径` 指向独立解包的 Ubuntu 测试依赖。测试使用独立 D-Bus 和临时配置。当前 WSL2 内核缺少 nftables IPv6 FIB，测试副本使用 `IPv6_rpfilter=no`。两种管理器分开验证，覆盖 IPv4 和 IPv6 的 TCP、UDP 实际收发，检查全部规则、单规则、多规则、禁用条目以及仅白名单端口的隔离。

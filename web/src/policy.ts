@@ -14,10 +14,16 @@ export type Rule = {
   protocols: Protocol[]
   ports: string[]
   regions: Region[]
-  mode: 'log-only' | 'enforce'
+  mode: 'log-only' | 'enforce' | 'whitelist-only'
   allow_ips?: string[]
 }
-export type Entry = { address: string; comment: string; enabled: boolean }
+export type Entry = {
+  address: string
+  comment: string
+  enabled: boolean
+  scope?: 'all' | 'selected'
+  rule_ids?: string[]
+}
 export interface Policy {
   schema_version: 1
   ip_stack?: 'ipv4' | 'ipv6' | 'dual'
@@ -32,7 +38,11 @@ export interface Policy {
     time: string
   }
 }
-export const sample: Policy = { ...(example as Policy), ip_stack: 'dual' }
+export const sample: Policy = {
+  ...(example as Policy),
+  ip_stack: 'dual',
+  whitelist: example.whitelist.map((e) => ({ ...e, scope: 'all' })),
+}
 export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x))
 export function emptyPolicy(): Policy {
   return {
@@ -62,7 +72,10 @@ function explain(e: ErrorObject): string {
   const field = e.params.missingProperty ?? e.params.additionalProperty
   if (e.instancePath.endsWith('/ports') || e.instancePath.includes('/ports/'))
     return at + ' 请输入 1–65535 的端口或范围，使用逗号分隔且不重复'
-  if (e.instancePath.endsWith('/regions')) return at + ' 请至少选择一个允许地区'
+  if (e.instancePath.endsWith('/rule_ids') || field === 'rule_ids')
+    return at + ' 请至少选择一条规则，且仅指定规则时可设置关联'
+  if (e.instancePath.endsWith('/regions'))
+    return at + (e.keyword === 'maxItems' ? ' 仅白名单模式不允许设置地区' : ' 请至少选择一个允许地区')
   if (e.instancePath.endsWith('/name')) return at + ' 名称不能为空，最长 64 个字符'
   if (e.keyword === 'required') return at + ' 缺少字段 ' + field
   if (e.keyword === 'additionalProperties') return at + ' 存在未知字段 ' + field
@@ -137,31 +150,63 @@ function interval(port: string) {
   const [lo, hi = lo] = port.split('-').map(Number)
   return { lo, hi }
 }
+export const needsDatabase = (p: Policy) =>
+  p.enabled && p.rules.some((r) => r.enabled && r.mode !== 'whitelist-only')
+export const applicable = (p: Policy, id: string) =>
+  p.whitelist.filter((e) => e.enabled && (e.scope !== 'selected' || e.rule_ids?.includes(id)))
+
+export function withoutRule(p: Policy, id: string): Policy {
+  const next = clone(p)
+  next.rules = next.rules.filter((r) => r.id !== id)
+  next.whitelist = next.whitelist.filter((e) => {
+    if (e.scope !== 'selected') return true
+    e.rule_ids = e.rule_ids!.filter((ruleId) => ruleId !== id)
+    return e.rule_ids.length > 0
+  })
+  return next
+}
+
 export function validate(value: unknown): string[] {
   if (!shape(value)) return [explain(shape.errors![0])]
   const errors: string[] = []
-  if (value.update.source === 'github-v2' && (value.ip_stack ?? 'ipv4') !== 'ipv4')
+  if (
+    value.update.source === 'github-v2' &&
+    (value.ip_stack ?? 'ipv4') !== 'ipv4' &&
+    needsDatabase(value)
+  )
     errors.push('固定快照仅支持 IPv4，请选择 GitHub 或 Gitee 最新库')
   const ids = new Set()
   const ranges: Record<Protocol, Interval[]> = { tcp: [], udp: [] }
-  const global = value.whitelist.filter((e) => e.enabled).map((e) => e.address)
+  const global = value.whitelist.filter((e) => e.scope !== 'selected')
   const error = checkAddresses(
-    value.whitelist.map((e) => e.address),
-    '全局白名单',
+    global.map((e) => e.address),
+    '全部规则白名单',
   )
   if (error) errors.push(error)
+  const known = new Set(value.rules.map((r) => r.id))
+  for (const e of value.whitelist) {
+    if (e.scope !== 'selected') continue
+    const bad = e.rule_ids!.find((id) => !known.has(id))
+    if (bad) return ['白名单引用不存在的规则 ' + bad]
+    const invalid = checkAddresses([e.address], '指定规则白名单')
+    if (invalid) return [invalid]
+  }
   for (const rule of value.rules) {
     if (ids.has(rule.id)) errors.push('规则 ID 重复：' + rule.id)
     ids.add(rule.id)
     const provinces = new Set()
-    for (const g of rule.regions) {
+    for (const g of rule.regions ?? []) {
       if (!byProvince.has(g.province) || g.cities?.some((c) => !byProvince.get(g.province)!.includes(c)))
         errors.push(rule.name + ' 的省市不存在或不匹配：' + g.province)
       if (provinces.has(g.province)) errors.push(rule.name + ' 的省份重复：' + g.province)
       provinces.add(g.province)
     }
-    if (rule.allow_ips?.length) {
-      const err = checkAddresses([...global, ...rule.allow_ips], rule.name + ' 的白名单')
+    const entries = applicable(value, rule.id)
+    const authorized = [...entries.map((e) => e.address), ...(rule.allow_ips ?? [])]
+    if (rule.mode === 'whitelist-only' && rule.enabled && !authorized.length)
+      errors.push('「' + rule.name + '」仅白名单模式至少需要一个已启用的白名单地址')
+    if (rule.allow_ips?.length || entries.some((e) => e.scope === 'selected')) {
+      const err = checkAddresses(authorized, rule.name + ' 的白名单')
       if (err) errors.push(err)
     }
     for (const port of rule.ports) {
@@ -195,7 +240,8 @@ export function warnings(p: Policy) {
   const active = p.rules.filter((r) => r.enabled)
   if (!p.enabled) notes.push('整份策略已停用。')
   if (!active.length) notes.push('没有启用的访问规则。')
-  if (!p.whitelist.some((e) => e.enabled)) notes.push('未启用全局白名单，请确认管理员可从其他途径访问。')
+  if (!p.whitelist.some((e) => e.enabled && e.scope !== 'selected'))
+    notes.push('没有适用于全部规则的白名单，请核对管理端口的授权。')
   if (
     p.whitelist.some(
       (e) => e.enabled && /^(?:(192\.0\.2|198\.51\.100|203\.0\.113)\.|2001:0?db8:)/i.test(e.address),
@@ -226,5 +272,32 @@ export function parsePolicy(text: string): Policy {
     throw Error('仅支持 schema_version 为 1 的 GeoGate 策略文件')
   const errors = validate(data)
   if (errors.length) throw Error(errors[0])
-  return data as Policy
+  return unifyWhitelist(data as Policy)
+}
+
+// Run after validation, so an unknown scope or an invalid binding can never become global.
+export function unifyWhitelist(p: Policy): Policy {
+  const next = clone(p)
+  for (const entry of next.whitelist) entry.scope ??= 'all'
+  const legacy = new Map<string, Entry>()
+  for (const rule of next.rules) {
+    rule.regions ??= []
+    for (const address of rule.allow_ips ?? []) {
+      const [a, mask] = address.split('/')
+      const key = a.includes(':')
+        ? ['6', ipv6(a), mask ?? '128'].join('/')
+        : ['4', ipv4(a), mask ?? '32'].join('/')
+      let e = legacy.get(key)
+      if (!e) {
+        e = { address, comment: '', enabled: true, scope: 'selected', rule_ids: [] }
+        legacy.set(key, e)
+        next.whitelist.push(e)
+      }
+      e.rule_ids!.push(rule.id)
+    }
+    delete rule.allow_ips
+  }
+  const issue = validate(next)[0]
+  if (issue) throw Error('合并旧版白名单失败，' + issue)
+  return next
 }

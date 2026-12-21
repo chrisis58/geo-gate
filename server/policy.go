@@ -36,10 +36,21 @@ type Policy struct {
 	Update    Schedule `json:"update"`
 }
 
+const whitelistOnly = "whitelist-only"
+
 type Admin struct {
-	Address string `json:"address"`
-	Enabled bool   `json:"enabled"`
-	Comment string `json:"comment"`
+	Scope   string   `json:"scope,omitempty"`
+	RuleIDs []string `json:"rule_ids,omitempty"`
+	Address string   `json:"address"`
+	Enabled bool     `json:"enabled"`
+	Comment string   `json:"comment"`
+}
+
+// Legacy v1 entries had no scope and applied to every rule.
+func (a *Admin) UnmarshalJSON(b []byte) error {
+	type entry Admin
+	a.Scope = "all"
+	return json.Unmarshal(b, (*entry)(a))
 }
 
 type Rule struct {
@@ -48,7 +59,7 @@ type Rule struct {
 	Enabled   bool     `json:"enabled"`
 	Ports     []string `json:"ports"`
 	Protocols []string `json:"protocols"`
-	Regions   []Region `json:"regions"`
+	Regions   []Region `json:"regions,omitempty"`
 	Mode      string   `json:"mode"`
 	Extra     []string `json:"allow_ips,omitempty"`
 }
@@ -178,11 +189,25 @@ func (p Policy) active() (out []Rule) {
 
 func (p Policy) admins() (out []string) {
 	for _, a := range p.Whitelist {
-		if a.Enabled {
+		if a.Enabled && a.Scope == "all" {
 			out = append(out, a.Address)
 		}
 	}
 	return
+}
+
+func (p Policy) selected(r Rule) []string {
+	out := slices.Clone(r.Extra) // Legacy per-rule allow_ips
+	for _, a := range p.Whitelist {
+		if a.Enabled && a.Scope == "selected" && slices.Contains(a.RuleIDs, r.ID) {
+			out = append(out, a.Address)
+		}
+	}
+	return out
+}
+
+func (p Policy) needsDatabase() bool {
+	return slices.ContainsFunc(p.active(), func(r Rule) bool { return r.Mode != whitelistOnly })
 }
 
 var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -205,7 +230,7 @@ func (p Policy) validate() error {
 	if p.IPStack != "ipv4" && p.IPStack != "ipv6" && p.IPStack != "dual" {
 		return fmt.Errorf("ip_stack 必须为 ipv4、ipv6 或 dual")
 	}
-	if u.Source == "github-v2" && p.IPStack != "ipv4" {
+	if u.Source == "github-v2" && p.IPStack != "ipv4" && p.needsDatabase() {
 		return fmt.Errorf("github-v2 仅提供 IPv4 地址库")
 	}
 	if p.Version != 1 || !validName(p.Name) || len(p.Whitelist) > 1000 || len(p.Rules) > 200 {
@@ -215,27 +240,59 @@ func (p Policy) validate() error {
 		return fmt.Errorf("数据源或更新计划无效")
 	}
 	var ips []string
+	referenced := map[string]bool{}
 	for _, a := range p.Whitelist {
 		if utf8.RuneCountInString(a.Comment) > 120 {
 			return fmt.Errorf("备注过长")
 		}
-		ips = append(ips, a.Address)
+		switch a.Scope {
+		case "all":
+			if a.RuleIDs != nil {
+				return fmt.Errorf("全部规则白名单不能指定 rule_ids")
+			}
+			ips = append(ips, a.Address)
+		case "selected":
+			if len(a.RuleIDs) == 0 || len(a.RuleIDs) > len(p.Rules) {
+				return fmt.Errorf("%s 请指定有效规则", a.Address)
+			}
+			if _, err := addresses([]string{a.Address}); err != nil {
+				return err
+			}
+			for i, id := range a.RuleIDs {
+				if slices.Contains(a.RuleIDs[:i], id) {
+					return fmt.Errorf("白名单关联规则重复 %q", id)
+				}
+				referenced[id] = true
+			}
+		default:
+			return fmt.Errorf("无效白名单范围 %q", a.Scope)
+		}
 	}
 	if _, e := addresses(ips); e != nil {
 		return e
 	}
 	ids := map[string]bool{}
 	used := map[string][]string{}
+	admins := p.admins()
 	for _, r := range p.Rules {
-		if !idRE.MatchString(r.ID) || ids[r.ID] || !validName(r.Name) || (r.Mode != "enforce" && r.Mode != "log-only") {
+		if !idRE.MatchString(r.ID) || ids[r.ID] || !validName(r.Name) || (r.Mode != "enforce" && r.Mode != "log-only" && r.Mode != whitelistOnly) {
 			return fmt.Errorf("规则 ID、名称或模式无效 %q", r.ID)
 		}
 		ids[r.ID] = true
-		if len(r.Ports) < 1 || len(r.Ports) > 64 || len(r.Protocols) < 1 || len(r.Protocols) > 2 || len(r.Extra) > 100 || len(r.Regions) < 1 || len(r.Regions) > 31 {
+		if len(r.Ports) < 1 || len(r.Ports) > 64 || len(r.Protocols) < 1 || len(r.Protocols) > 2 || len(r.Extra) > 100 || len(r.Regions) > 31 {
 			return fmt.Errorf("%s 规则项数量无效", r.ID)
 		}
-		if _, e := addresses(append(p.admins(), r.Extra...)); e != nil {
-			return e
+		if (r.Mode == whitelistOnly) != (len(r.Regions) == 0) {
+			return fmt.Errorf("%s 仅白名单模式不得配置地区，其他模式必须选择地区", r.ID)
+		}
+		selected := p.selected(r)
+		if r.Mode == whitelistOnly && r.Enabled && len(admins)+len(selected) == 0 {
+			return fmt.Errorf("%s 仅白名单规则没有已启用的白名单地址", r.ID)
+		}
+		if len(selected) > 0 {
+			if _, e := addresses(slices.Concat(admins, selected)); e != nil {
+				return e
+			}
 		}
 		for i, port := range r.Ports {
 			a, b := portPair(port)
@@ -278,6 +335,11 @@ func (p Policy) validate() error {
 					return fmt.Errorf("城市无效或重复 %q", c)
 				}
 			}
+		}
+	}
+	for id := range referenced {
+		if !ids[id] {
+			return fmt.Errorf("白名单引用不存在的规则 %q", id)
 		}
 	}
 	for proto, list := range used {

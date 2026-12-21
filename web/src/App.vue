@@ -55,6 +55,10 @@ import {
   emptyPolicy,
   clone,
   type Policy,
+  type Entry,
+  applicable,
+  needsDatabase,
+  withoutRule,
   type Rule,
   regionNames,
   parsePolicy,
@@ -78,9 +82,9 @@ const nav = [
   },
   {
     key: 'ip',
-    name: '全局白名单',
+    name: 'IP 白名单',
     icon: ShieldCheck,
-    detail: '以下 IPv4、IPv6 地址或网段可访问所有受控端口，不受地区限制。',
+    detail: '管理 IPv4 和 IPv6 地址或网段，选择允许访问的规则。',
   },
   {
     key: 'update',
@@ -161,6 +165,10 @@ const statCards = computed(() => [
   },
   { label: '白名单地址', n: addresses.value, icon: ShieldCheck, color: 'orange' },
 ])
+const ruleNames = computed(() => new Map(state.value.rules.map((r) => [r.id, r.name])))
+function scopeNames(e: Entry) {
+  return e.scope === 'selected' ? e.rule_ids!.map((id) => ruleNames.value.get(id) ?? id) : ['全部规则']
+}
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase()
   const list = current.value === 'rule' ? state.value.rules : state.value.whitelist
@@ -168,7 +176,8 @@ const rows = computed(() => {
     .map((row, i) => ({ row, i }))
     .filter(({ row }) => {
       if (status.value && row.enabled !== (status.value === 'on')) return false
-      if ('address' in row) return (row.address + ' ' + row.comment).toLowerCase().includes(q)
+      if ('address' in row)
+        return [row.address, row.comment, ...scopeNames(row)].join(' ').toLowerCase().includes(q)
       return (
         (!protocol.value || row.protocols.some((p) => p === protocol.value)) &&
         [row.name, ...row.ports, ...regionNames(row), ...row.regions.map((r) => r.province)]
@@ -287,8 +296,14 @@ function askDelete(i: number) {
   show('delete')
 }
 function remove() {
-  if (current.value === 'rule') state.value.rules.splice(index.value, 1)
-  else state.value.whitelist.splice(index.value, 1)
+  const next = current.value === 'rule' ? withoutRule(state.value, detail.value.id) : clone(state.value)
+  if (current.value === 'ip') next.whitelist.splice(index.value, 1)
+  const issue = validate(next)[0]
+  if (issue) {
+    error.value = issue
+    return
+  }
+  state.value = next
   hide()
   notify('已删除')
 }
@@ -399,6 +414,10 @@ function ruleIcon(r: Rule) {
   return r.protocols.length === 2 ? Network : Server
 }
 const detail = computed(() => state.value.rules[index.value])
+const linked = computed(() =>
+  state.value.whitelist.filter((e) => e.scope === 'selected' && e.rule_ids!.includes(detail.value.id)),
+)
+const orphaned = computed(() => linked.value.filter((e) => e.rule_ids!.length === 1))
 function resize() {
   const small = matchMedia('(max-width: 850px)').matches
   if (small !== mobile.value) collapsed.value = mobile.value = small
@@ -520,7 +539,10 @@ onBeforeUnmount(() => {
                 {{ item.label }}
               </button>
             </div>
-            <span v-if="state.update.source === 'github-v2'"
+            <span v-if="enabledRules.length && enabledRules.every((r) => r.mode === 'whitelist-only')"
+              >仅白名单规则不使用地域匹配，IPv4 和 IPv6 地址均可授权。</span
+            >
+            <span v-else-if="state.update.source === 'github-v2'"
               >固定快照仅支持 IPv4。请先在更新设置中切换至最新库。</span
             >
             <span v-else-if="state.ip_stack === 'dual'"
@@ -542,7 +564,7 @@ onBeforeUnmount(() => {
               <Search /><input
                 type="search"
                 v-model="query"
-                :placeholder="current === 'rule' ? '搜索规则名称、端口或地区' : '搜索地址或备注'"
+                :placeholder="current === 'rule' ? '搜索规则名称、端口或地区' : '搜索地址、备注或规则'"
                 aria-label="搜索列表"
               />
             </div>
@@ -565,12 +587,13 @@ onBeforeUnmount(() => {
                     ><th>规则名称</th>
                     <th>协议</th>
                     <th>目标端口</th>
-                    <th>允许地区</th>
+                    <th>允许来源</th>
                     <th>执行模式</th></template
                   >
                   <template v-else
                     ><th>IP 地址 / CIDR</th>
-                    <th>备注</th></template
+                    <th>备注</th>
+                    <th>生效范围</th></template
                   >
                   <th>启用</th>
                   <th>操作</th>
@@ -595,7 +618,11 @@ onBeforeUnmount(() => {
                       <span class="port" :title="row.ports.join(', ')">{{ row.ports.join(', ') }}</span>
                     </td>
                     <td>
+                      <button v-if="row.mode === 'whitelist-only'" class="link" @click="showDetails(i)">
+                        {{ applicable(state, row.id).length }} 个白名单地址
+                      </button>
                       <button
+                        v-else
                         class="chips area-chips"
                         :title="regionNames(row).join('、')"
                         @click="showDetails(i)"
@@ -609,6 +636,8 @@ onBeforeUnmount(() => {
                     <td>
                       <span class="mode" :class="row.mode"
                         ><template v-if="row.mode === 'enforce'"><ShieldCheck />拦截</template
+                        ><template v-else-if="row.mode === 'whitelist-only'"
+                          ><LockKeyhole />仅白名单</template
                         ><template v-else><FileText />仅日志</template></span
                       >
                     </td>
@@ -617,7 +646,18 @@ onBeforeUnmount(() => {
                     ><td>
                       <span class="port ip-address" :title="row.address">{{ row.address }}</span>
                     </td>
-                    <td>{{ row.comment || '—' }}</td></template
+                    <td>{{ row.comment || '—' }}</td>
+                    <td>
+                      <div class="chips scopes" :title="scopeNames(row).join('、')">
+                        <span v-if="row.scope !== 'selected'" class="all-scope"><Globe />全部规则</span>
+                        <template v-else
+                          ><span v-for="(n, j) in scopeNames(row).slice(0, 2)" :key="j">{{ n }}</span>
+                          <span class="more" v-if="row.rule_ids!.length > 2"
+                            >+{{ row.rule_ids!.length - 2 }}</span
+                          ></template
+                        >
+                      </div>
+                    </td></template
                   >
                   <td>
                     <button
@@ -692,7 +732,10 @@ onBeforeUnmount(() => {
         </section>
         <section v-else class="card settings">
           <h2><RefreshCw />IP 数据库更新</h2>
-          <p class="stack-summary">
+          <p class="stack-summary" v-if="!needsDatabase(state)">
+            当前没有启用的地域规则。服务器将保留更新设置，暂不下载 IP 库或启动更新定时器。
+          </p>
+          <p v-else class="stack-summary">
             {{
               state.ip_stack === 'dual'
                 ? 'IPv4 和 IPv6 库全部校验通过后一起生效。'
@@ -740,7 +783,7 @@ onBeforeUnmount(() => {
           <Info />{{
             current === 'rule'
               ? '未列出的端口不受本策略限制。仅日志模式记录未命中的访问，不拦截流量。'
-              : '全局白名单优先于地区限制。请在部署前核对管理员的真实公网出口地址。'
+              : '“全部规则”包含以后新增的规则。“指定规则”只授权勾选的规则，停用地址会撤销这项授权。'
           }}
         </p>
       </main>
@@ -898,22 +941,45 @@ onBeforeUnmount(() => {
         <p class="hint">仅检查策略文件，未连接服务器。下载 policy.json 不会改变防火墙。</p>
       </template>
       <template v-else-if="modal === 'delete'"
-        ><p>
-          确定删除「{{ current === 'rule' ? detail.name : state.whitelist[index].address }}」吗？
-        </p></template
-      >
+        ><p>确定删除「{{ current === 'rule' ? detail.name : state.whitelist[index].address }}」吗？</p>
+        <div v-if="current === 'rule' && linked.length" class="note warning">
+          <TriangleAlert /><span
+            >将解除 {{ linked.length }} 条白名单关联。<template v-if="orphaned.length"
+              >以下 {{ orphaned.length }} 个地址仅关联此规则，将一并删除：{{
+                orphaned.map((e) => e.address).join('、')
+              }}。</template
+            >其他授权保持不变。</span
+          >
+        </div>
+        <p v-else-if="current === 'ip'" class="hint">
+          生效范围 · {{ scopeNames(state.whitelist[index]).join('、') }}
+        </p>
+      </template>
       <template v-else-if="modal === 'details'">
         <h3>{{ detail.name }}</h3>
         <dl>
           <dt>协议 / 端口</dt>
           <dd>{{ detail.protocols.join(' + ').toUpperCase() }} · {{ detail.ports.join(', ') }}</dd>
           <dt>允许地区</dt>
-          <dd>{{ regionNames(detail).join('、') }}</dd>
-          <dt>规则白名单</dt>
-          <dd>{{ detail.allow_ips?.join(', ') || '无' }}</dd>
+          <dd>{{ regionNames(detail).join('、') || '不按地区放行' }}</dd>
+          <dt>生效白名单</dt>
+          <dd>
+            {{
+              applicable(state, detail.id)
+                .map((e) => e.address)
+                .join(', ') || '无'
+            }}
+          </dd>
           <dt>执行模式</dt>
           <dd>
-            {{ detail.mode === 'enforce' ? '拦截' : '仅日志' }} ·
+            {{
+              detail.mode === 'enforce'
+                ? '拦截'
+                : detail.mode === 'whitelist-only'
+                  ? '仅白名单'
+                  : '仅日志'
+            }}
+            ·
             {{ detail.enabled ? '已启用' : '已停用' }}
           </dd>
         </dl>
@@ -925,7 +991,10 @@ onBeforeUnmount(() => {
         <div class="guide">
           <h3><BookOpen />从浏览器到服务器</h3>
           <p>1. 点击顶部策略名称或「策略档案」切换、复制、重命名和删除策略。新建的策略彼此独立。</p>
-          <p>2. 设置允许地区、端口与协议。相同协议下已启用的端口不可重叠。全局白名单适用于所有规则。</p>
+          <p>
+            2. 设置允许地区、端口与协议。相同协议下已启用的端口不可重叠。在「IP
+            白名单」中按规则授权。仅白名单模式只允许授权地址新建连接。
+          </p>
           <p>
             3.
             已确认的编辑自动保存在当前浏览器，重新打开时恢复上次选中的策略。导出只包含当前策略。更换设备或清理浏览器数据前请分别备份。
