@@ -6,22 +6,24 @@ Go 静态二进制直接使用 NETLINK_NETFILTER 管理 nftables。数据包由�
 
 - 需要支持 nftables、inet 过滤、连接跟踪和 interval set 的 Linux，运行中的 systemd、systemctl、systemd-run，以及管理本机网络的权限。在线更新还需要 DNS、HTTPS 和可信 CA 证书。
 - 不依赖 Python、Bash、Go 运行环境、nft 或 iptables 命令行。可选开发测试使用 Python、nft 及其他 Linux 工具作为外部验证手段。
-- 先执行 `uname -m`。x86_64 选 amd64，aarch64 选 arm64。核对同一版本的 SHA256SUMS。以下示例用 x86_64。
+- 先执行 `uname -m`。x86_64 选 amd64，aarch64 选 arm64。从 [GitHub Releases](https://github.com/chrisis58/geo-gate/releases) 下载程序和同版本的 `SHA256SUMS`。以下示例用 x86_64。
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x geogate-linux-amd64
-sudo ./geogate-linux-amd64 install
-sudo geogate doctor
+sha256sum --check --ignore-missing SHA256SUMS &&
+  chmod +x geogate-linux-amd64 &&
+  sudo ./geogate-linux-amd64 install &&
+  sudo geogate doctor
 ```
 
 若使用压缩包，先解压对应架构的 `.tar.gz`，在解压目录执行 `sudo ./geogate install`。安装复制单个二进制到 `/usr/local/sbin/geogate`，从内嵌模板安装 `geo-gate-*.service` 和完整性检查定时器。首次安装不加载策略。程序从 `/var/lib/geo-gate` 读取本机状态。请勿手动编辑或与其他工具共用该目录。
 
-**从 Python 版迁移**。只复用 Web 导出的 JSON v1。先备份原策略和必要的本地地址库，确认系统防火墙已经提供基础限制，再使用原版 `geoctl uninstall`，将保留的状态目录完整移至独立备份位置。确认旧单端口脚本、计划任务和开机加载已停用，旧专用表已妥善处理，再安装 Go 版并重新部署。不会自动接管旧表、转换历史快照或移除外部配置。迁移间隔内 GeoGate 不提供地域限制。
+运行 `geogate licenses` 可查看 GeoGate 的 MIT 许可和第三方声明。压缩包也附带 `LICENSE` 和 `NOTICES.txt`。早期预发布版 `v0.1.0-alpha.0` 只附带第三方声明。
+
+**从旧版 geoctl 迁移**　只复用 Web 导出的 JSON v1。先备份原策略和必要的本地地址库，确认系统防火墙已经提供基础限制，再使用原版 `geoctl uninstall`，将保留的状态目录完整移至独立备份位置。确认旧单端口脚本、计划任务和开机加载已停用，旧专用表已妥善处理，再安装 Go 版并重新部署。不会自动接管旧表、转换历史快照或移除外部配置。迁移间隔内 GeoGate 不提供地域限制。
 
 ## 地域匹配与双栈
 
-策略 JSON v1 新增可选字段 `ip_stack`，每个 Profile 独立设置。升级时先更新服务端，再导入新页面导出的策略。旧版 Go 快照仍可恢复，已有策略不会自动扩大放行范围。
+策略 JSON v1 的 `ip_stack` 只决定地域匹配使用的地址族，白名单可独立放行 IPv4 和 IPv6。升级时先更新服务端，再导入新页面导出的策略。旧版 Go 快照仍可恢复，已有策略不会自动扩大放行范围。
 
 | 值 | 用于地域匹配的库 | 拦截模式下受控端口的新连接 |
 | --- | --- | --- |
@@ -90,14 +92,14 @@ sudo geogate apply --policy policy.json --input ipv4_source.txt --input-v6 ipv6_
 | `sudo geogate reconcile` | 离线检查完整性，仅重建意外丢失的专用表 |
 | `sudo geogate restore` | 离线加载当前已确认快照，试用期间撤销试用 |
 | `sudo geogate rollback` | 撤销试用，或恢复上一成功版本及其更新计划 |
-| `sudo geogate disable` | 移除专用表，停用地域过滤和 IP 库更新，保留策略 |
+| `sudo geogate disable` | 移除专用表，停用所有 GeoGate 规则和 IP 库更新，保留策略 |
 | `sudo geogate enable` | 立即恢复最近确认的有效策略和计划，没有新的确认窗口 |
 | `sudo geogate uninstall` | 移除本机专用表、程序和 systemd 单元，保留停用状态及快照，重装后可 enable |
 | `sudo geogate uninstall --purge` | 卸载并永久删除本地数据，遇到未知文件提前中止 |
 
 双栈模式并行下载 `ipv4_source.txt` 和 `ipv6_source.txt`，每份最多 128 MiB。严格校验区间连续性。IPv6 接受从 `::` 开始的完整库，也支持官方从 `1:1::` 开始的 Reserved 首段，之前的空间不获得地域放行。每个开启的地址族都必须有对应的目标地区记录。任一库失败或地区没有有效网段时，停止发布并保留原版本。两库摘要都未变化时跳过规则重写。
 
-IP 库按服务器本地时间每天或每周一更新。即使首次使用本地文件部署，后续自动更新也会从策略指定的在线来源下载。每次成功发布保留当前与上一版数据。每分钟独立检查一次完整性。停用、待确认或未部署时跳过。表丢失后可能存在最长约一个检查周期或更长的空窗。运行中规则变化时只报错，不自动覆盖。校验对象为 `snapshot.json` 和内核运行中规则，`rules.nft` 与 `policy.json` 是审阅副本。停用或卸载前先确认原有防火墙的放行范围。
+启用地域规则和自动更新后，IP 库按服务器本地时间每天或每周一更新。即使首次使用本地文件部署，后续自动更新也会从策略指定的在线来源下载。每次成功发布保留当前与上一版数据。每分钟独立检查一次完整性。停用、待确认或未部署时跳过。表丢失后可能存在最长约一个检查周期或更长的空窗。运行中规则变化时只报错，不自动覆盖。校验对象为 `snapshot.json` 和内核运行中规则，`rules.nft` 与 `policy.json` 是审阅副本。停用或卸载前先确认原有防火墙的放行范围。
 
 ```bash
 systemctl list-timers 'geo-gate-*'

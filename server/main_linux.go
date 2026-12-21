@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 
+	geogate "geo-gate"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -25,6 +27,7 @@ type options struct {
 
 const usage = `GeoGate · 城市级 TCP/UDP 访问控制
   geogate install                    安装本程序和 systemd 单元
+  geogate licenses                   查看 GeoGate 许可及第三方声明
   geogate validate --policy FILE     校验 Web JSON v1
   geogate timer --policy FILE        预览更新计划
   geogate generate --policy FILE [--input DB4] [--input-v6 DB6] --output FILE
@@ -57,6 +60,7 @@ func run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	case "licenses":
+		fmt.Println(geogate.License)
 		fmt.Print(notices)
 		return nil
 	case "--version", "version":

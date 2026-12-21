@@ -16,6 +16,6 @@ for arch in amd64 arm64; do
     GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w -X main.release=$version" \
         -o "dist/geogate-linux-$arch" ./server
     cp "dist/geogate-linux-$arch" "$tmp/geogate"
-    tar -czf "dist/geogate-linux-$arch.tar.gz" -C "$tmp" geogate -C "$PWD/server" README.md NOTICES.txt
+    tar -czf "dist/geogate-linux-$arch.tar.gz" -C "$tmp" geogate -C "$PWD/server" README.md NOTICES.txt -C "$PWD" LICENSE
 done
 (cd dist && sha256sum geogate-linux-{amd64,arm64}{,.tar.gz} > SHA256SUMS)

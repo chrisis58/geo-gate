@@ -11,11 +11,13 @@
 | 地址库、区间、规则编译 | `server/store.go`、`server/address.go`、`server/plan.go` |
 | 内核提交与诊断 | `server/netlink_linux.go`、`server/doctor_linux.go` |
 | CLI、安装、回滚与定时任务 | `server/main_linux.go`、`server/install_linux.go`、`server/deploy_linux.go`、`server/systemd/` |
+| 架构、构建与分发 | [系统架构](ARCHITECTURE.md)、`scripts/build.sh`、`web/vite.config.ts`、`.github/workflows/` |
 
 交付物为单文件静态页面和 Linux 静态 Go 程序。保持手动传递 JSON 的流程，页面离线可用，服务端通过 Netlink 管理规则。`tests/` 中的 Python 脚本仅用于 WSL 集成测试。
 
 ## 改动时保持的行为
 
+- 调整构建或分发方式时，确保 `geogate licenses`、Linux 压缩包和离线 HTML 都保留根目录 `LICENSE` 及对应的第三方声明。
 - 修改策略字段时，同步检查 Schema、前后端校验、示例与测试。服务端独立校验。新策略默认双栈，旧 v1 缺少 `ip_stack` 时按 IPv4 处理。修改地区数据时核对 `web/src/areas.ts` 与 `server/regions.json`。
 - `scope` 为 `selected` 时绑定稳定的规则 ID。删除或复制规则、迁移存档时不得扩大授权。旧版未指定范围的白名单适用于全部规则，旧 `allow_ips` 只归原规则。
 - `whitelist-only` 不引用地区集合，启用时至少有一条有效授权。没有启用的地域规则时跳过地址库与更新定时器，保留完整性检查。双栈任一库失败时保留原版本。

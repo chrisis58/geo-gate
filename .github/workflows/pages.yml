@@ -12,6 +12,7 @@ on:
       - 'web/package*.json'
       - 'web/tsconfig*.json'
       - 'web/vite.config.ts'
+      - 'LICENSE'
       - 'examples/policy.json'
       - 'schemas/policy-v1.schema.json'
       - 'server/regions.json'

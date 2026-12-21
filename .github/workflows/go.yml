@@ -33,6 +33,7 @@ jobs:
           test "$(./geogate-linux-amd64 --version)" = "geogate $GITHUB_REF_NAME linux/amd64"
           for arch in amd64 arm64; do
             tar -xOzf "geogate-linux-$arch.tar.gz" geogate | cmp - "geogate-linux-$arch"
+            tar -xOzf "geogate-linux-$arch.tar.gz" LICENSE | cmp - ../LICENSE
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

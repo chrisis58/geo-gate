@@ -4,7 +4,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-// 离线分发时也随 HTML 保留运行时依赖的许可声明。
+// 离线分发时随 HTML 保留项目和运行时依赖的许可声明。
 const notices = [
   'vue',
   '@lucide/vue',
@@ -29,10 +29,16 @@ export default defineConfig({
     vue(),
     viteSingleFile(),
     {
-      name: 'third-party-notices',
+      name: 'license-notices',
       apply: 'build',
       transformIndexHtml() {
         return [
+          {
+            tag: 'script',
+            attrs: { type: 'text/plain', id: 'geogate-license' },
+            children: readFileSync(resolve('../LICENSE'), 'utf8'),
+            injectTo: 'body',
+          },
           {
             tag: 'script',
             attrs: { type: 'text/plain', id: 'third-party-notices' },

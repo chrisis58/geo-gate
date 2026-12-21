@@ -2,7 +2,7 @@
 
 GeoGate 按中国大陆省市或 IP 白名单限制 Linux 本机 TCP、UDP 端口的入站访问，支持 IPv4 和 IPv6。例如，管理后台允许杭州用户和运维跳板机访问，数据库只允许指定 IP 访问。
 
-浏览器在本地保存多份策略。手动上传 `policy.json` 并应用后，服务器根据 ip2region 地址库和白名单更新 nftables 专用表 `inet geo_gate_filter`。无需开放管理端口。
+浏览器在本地保存多份策略。手动上传一份 `policy.json` 并应用后，服务器通过 Netlink 原子更新 nftables 专用表 `inet geo_gate_filter`。只有地域规则需要 ip2region 地址库。无需开放管理端口。
 
 ## 配置策略
 
@@ -22,7 +22,7 @@ GeoGate 按中国大陆省市或 IP 白名单限制 Linux 本机 TCP、UDP 端�
 
 ## 部署到 Linux
 
-服务器需要 systemd、内核 nftables 支持和 root 权限，无需安装 Go、Python 或 `nft` 命令行工具。将对应架构的程序与同版本的 `SHA256SUMS` 放在同一目录。以下以 x86_64 为例，aarch64 请将 `amd64` 换成 `arm64`。
+服务器需要 systemd、内核 nftables 支持和 root 权限，无需安装 Go、Python 或 `nft` 命令行工具。从 [GitHub Releases](https://github.com/chrisis58/geo-gate/releases) 下载对应架构的程序，将它与同版本的 `SHA256SUMS` 放在同一目录。以下以 x86_64 为例，aarch64 请将 `amd64` 换成 `arm64`。
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS &&
@@ -41,7 +41,7 @@ geogate validate --policy policy.json &&
 
 **`apply` 立即生效。请在 60 秒内执行终端打印的 `sudo geogate confirm …` 命令，否则自动回滚。** 可在当前会话确认。用 `sudo geogate status` 查看倒计时和确认命令，或用 `sudo geogate rollback` 立即撤销试用。
 
-地域规则建议先用「仅记录日志」，用 `sudo journalctl -k -g 'geo-gate '` 查看未匹配来源，再切换到「拦截」并重新部署。确认后，systemd 按策略设置定时更新地址库和规则。
+地域规则建议先用「仅记录日志」，用 `sudo journalctl -k -g 'geo-gate '` 查看未匹配来源，再切换到「拦截」并重新部署。确认后，若已启用地域规则和自动更新，systemd 会按计划刷新地址库和规则。
 
 GeoGate 放行回环及已建立、关联的连接。未配置的端口和转发到容器的流量不受它控制。云安全组、UFW 和 firewalld 仍可独立拦截访问。
 
@@ -56,7 +56,11 @@ bash scripts/build.sh                     # dist/ 下的 Linux 程序、压缩�
 
 推送 Git 标签后，[Go tag build](https://github.com/chrisis58/geo-gate/actions/workflows/go.yml) 会运行检查和测试，将标签写入 `geogate --version`。在该次运行的 **Artifacts** 中下载 `geogate-linux`，包含两种架构的程序、压缩包和 `SHA256SUMS`。
 
-[控制台与本地存储](web/README.md) · [离线部署、迁移与卸载](server/README.md) · [架构与参考项目](ARCHITECTURE.md) · [策略格式](schemas/policy-v1.schema.json) · [第三方声明](server/NOTICES.txt)
+[控制台与本地存储](web/README.md) · [离线部署、迁移与卸载](server/README.md) · [系统架构与数据流](ARCHITECTURE.md) · [策略格式](schemas/policy-v1.schema.json)
+
+## 许可证
+
+GeoGate 自有代码和文档采用 [MIT 许可证](LICENSE)。第三方代码与数据沿用各自的许可条款，详见[服务端第三方声明](server/NOTICES.txt)和控制台 HTML 内嵌的许可声明。
 
 ## 致谢
 
