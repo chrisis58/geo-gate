@@ -87,8 +87,10 @@ class RulesTests(unittest.TestCase):
 
     def test_batch_scope_and_order(self):
         rules = self.rules()
-        self.assertTrue(rules.startswith("# mode=enforce\nadd table inet geo_port_filter\n"
-                                         "delete table inet geo_port_filter\ntable inet geo_port_filter {"))
+        self.assertTrue(rules.startswith("# mode=enforce\ncreate table inet geo_gate_filter\n"
+                                         "table inet geo_gate_filter {"))
+        self.assertIn("chain geo_gate_single", rules)
+        self.assertNotIn("delete table", rules)
         self.assertNotIn("flush ruleset", rules)
         self.assertEqual(rules.count("{"), rules.count("}"))
         self.assertEqual(rules.count("chain input"), 1)

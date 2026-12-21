@@ -102,11 +102,11 @@ def render_nft(networks, port, proto, mode):
     service = f"{proto} dport {port}"
     action = ('limit rate 5/second burst 10 packets log prefix "geo-port denied: "'
               if mode == "log-only" else "counter drop")
-    # add 在表已存在时也成功。删除和重建同属一个批次，避免遗留旧元素。
+    # 预览文件只能新建表。部署脚本通过单端口专属标记保护替换操作。
     return f"""# mode={mode}
-add table inet geo_port_filter
-delete table inet geo_port_filter
-table inet geo_port_filter {{
+create table inet geo_gate_filter
+table inet geo_gate_filter {{
+    chain geo_gate_single {{ }}
     set allowed_city_v4 {{
         type ipv4_addr
         flags interval

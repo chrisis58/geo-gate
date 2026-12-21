@@ -13,10 +13,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from server import runtime, guard
+from server import runtime, guard, firewall
 from server.__main__ import main
 from server.policy import load_policy, validate
-from server.rules import render, RESET
+from server.rules import render, CREATE, EMPTY
 
 EXAMPLE = ROOT / "examples/policy.json"
 SAMPLE = """0.0.0.0|1.1.1.255|Reserved|0|0|0|0
@@ -94,18 +94,34 @@ class Validation(Fixture):
 
 
 class Compiler(Fixture):
-    def test_first_deployment_capture_only_owns_one_table(self):
-        tables = [{"table": {"family": "inet", "name": "unrelated"}}]
-        saved = "table inet geo_port_filter { }\n"
-        def listing(args, **kwargs):
-            if args == ["nft", "-j", "list", "tables"]:
-                return subprocess.CompletedProcess(args, 0, json.dumps({"nftables": tables}))
-            self.assertEqual(args, ["nft", "-n", "list", "table", "inet", "geo_port_filter"])
-            return subprocess.CompletedProcess(args, 0, saved)
-        with patch.object(guard.subprocess, "run", side_effect=listing):
-            self.assertEqual(guard.initial_rules(), RESET)
-            tables.append({"table": {"family": "inet", "name": "geo_port_filter"}})
-            self.assertEqual(guard.initial_rules(), RESET + saved)
+    def test_foreign_table_never_overwritten(self):
+        snapshot = render(self.p, self.db)[0]
+        with patch.object(firewall, "exists", return_value=True), \
+                patch.object(firewall, "listing", return_value=[]), \
+                patch.object(subprocess, "run") as run:
+            for contents in (EMPTY, snapshot):
+                self.assertRaises(firewall.ForeignTable, firewall.transaction, self.root, contents)
+            (self.root / "owner").write_text("f" * 32)
+            self.assertRaises(firewall.ForeignTable, firewall.transaction, self.root, EMPTY)
+            run.assert_not_called()
+
+    def test_marker_and_replacement_in_same_transaction(self):
+        snapshot = render(self.p, self.db)[0]
+        with patch.object(firewall, "listing", return_value=[]) as listing, \
+                patch.object(subprocess, "run") as run:
+            firewall.transaction(self.root, snapshot, check=True)
+            self.assertFalse((self.root / "owner").exists())
+            self.assertIn("-c", run.call_args.args[0])
+            firewall.transaction(self.root, snapshot)
+            marker = firewall.owner(self.root)
+            self.assertIn("add chain inet geo_gate_filter " + marker, run.call_args.kwargs["input"])
+            listing.side_effect = lambda key: [{"family": "inet", "name": "geo_gate_filter"}] \
+                if key == "table" else [{"family": "inet", "table": "geo_gate_filter", "name": marker}]
+            firewall.transaction(self.root, snapshot)
+            expected = f"delete chain inet geo_gate_filter {marker}\ndelete table inet geo_gate_filter\n"
+            self.assertTrue(run.call_args.kwargs["input"].startswith(expected + CREATE))
+            firewall.transaction(self.root, EMPTY)
+            self.assertEqual(run.call_args.kwargs["input"], expected)
 
     def test_rules_and_scope(self):
         self.p["rules"][0]["name"] = 'test" ; flush ruleset'
@@ -113,7 +129,8 @@ class Compiler(Fixture):
         self.p["whitelist"][0]["enabled"] = False
         text, _ = render(validate(self.p), self.db, True)
         self.assertEqual(text, render(self.p, self.db, True)[0])
-        self.assertTrue(text.startswith(RESET))
+        self.assertTrue(text.startswith(CREATE))
+        self.assertNotIn("delete table", text)
         self.assertNotIn("flush ruleset", text)
         self.assertNotIn("192.0.2.10", text)
         self.assertNotIn("1.1.11.", text)
@@ -151,7 +168,7 @@ class Compiler(Fixture):
 
     def test_disabled_only_removes_owned_table(self):
         self.p["enabled"] = False
-        self.assertEqual(render(self.p)[0], RESET)
+        self.assertEqual(render(self.p)[0], EMPTY)
         self.assertFalse(runtime.timer_text(self.p))
 
     def test_timer(self):
@@ -178,7 +195,7 @@ class Compiler(Fixture):
         self.p["rules"][4]["allow_ips"] = ["192.0.2.111"]
         data = render(self.p, self.db, True)[0]
         out = self.root / "generated.nft"
-        out.write_bytes((data + data + RESET).encode())
+        out.write_bytes(data.encode())
         subprocess.run(["nft", "-c", "-f", str(out)], check=True)
 
 
@@ -194,7 +211,8 @@ class SimulatedDeployment(Fixture):
             (runtime, "TIMER", {"new": self.root / "test.timer"}),
             (guard, "launch", {}), (guard, "boot", {"return_value": "boot-one"}),
             (guard, "now", {"return_value": 1000.0}),
-            (guard, "initial_rules", {"return_value": RESET}),
+            (firewall, "owned", {"return_value": True}),
+            (firewall, "transaction", {}),
             (runtime.os, "umask", {}),
             (runtime.subprocess, "run", {"side_effect": AssertionError("real command forbidden")}),
             (runtime, "check", {}), (runtime, "activate", {}), (runtime, "set_timer", {}),
@@ -286,17 +304,88 @@ class SimulatedDeployment(Fixture):
         runtime.watch(token)
         self.assertIsNone(guard.read(self.root))
 
-    def test_first_install_preserves_preexisting_table(self):
+    def test_first_install_rollback_removes_only_owned_table(self):
         (self.root / "versions.json").unlink()
-        for text in (RESET, RESET + "table inet geo_port_filter { }\n"):
-            guard.initial_rules.return_value = text
-            token = self.start()
-            self.assertEqual((self.root / token / "fallback.nft").read_text(), text)
-            guard.now.return_value += 61
-            runtime.watch(token)
-            self.assertEqual(runtime.versions(), [])
-            self.assertIsNone(guard.read(self.root))
-            self.assertEqual(runtime.activate.call_args.args[0], self.root / token / "fallback.nft")
+        token = self.start()
+        self.assertEqual((self.root / token / "fallback.nft").read_text(), EMPTY)
+        guard.now.return_value += 61
+        runtime.watch(token)
+        self.assertEqual(runtime.versions(), [])
+        self.assertIsNone(guard.read(self.root))
+        self.assertEqual(runtime.activate.call_args.args[0], self.root / token / "fallback.nft")
+
+    def test_disable_persists_and_enable_offline(self):
+        for _ in range(2):
+            runtime.deploy("disable")
+            self.assertTrue(runtime.disabled())
+            runtime.set_timer.assert_called_with("")
+            firewall.transaction.assert_called_with(self.root, EMPTY)
+        runtime.deploy("update")
+        runtime.deploy("restore")
+        self.assertRaises(ValueError, runtime.deploy, "rollback")
+        runtime.activate.assert_called_once()
+        runtime.deploy("enable")
+        self.assertFalse(runtime.disabled())
+        runtime.activate.assert_called_with(self.first / "rules.nft")
+        runtime.set_timer.assert_called_with(runtime.timer_text(self.p))
+        firewall.owned.return_value = True
+        runtime.deploy("enable")
+        self.assertEqual(runtime.activate.call_count, 2)
+        runtime.fetch.assert_not_called()
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_disabled_trial_fallback_and_pending_protection(self):
+        runtime.deploy("disable")
+        token = self.start()
+        for action in ("disable", "enable", "uninstall"):
+            self.assertRaisesRegex(ValueError, "待确认", runtime.deploy, action)
+        self.assertEqual((self.root / token / "fallback.nft").read_text(), EMPTY)
+        runtime.deploy("rollback")
+        self.assertTrue(runtime.disabled())
+        self.approve()
+        self.assertFalse(runtime.disabled())
+
+    def test_disable_or_enable_failure_preserves_flag(self):
+        firewall.transaction.side_effect = OSError("busy")
+        self.assertRaises(OSError, runtime.deploy, "disable")
+        self.assertFalse(runtime.disabled())
+        firewall.transaction.side_effect = None
+        runtime.deploy("disable")
+        runtime.set_timer.side_effect = [OSError("failed"), None]
+        self.assertRaises(OSError, runtime.deploy, "enable")
+        firewall.transaction.assert_called_with(self.root, EMPTY)
+        self.assertTrue(runtime.disabled())
+
+    def test_conflict_blocks_even_with_history(self):
+        firewall.owned.side_effect = firewall.ForeignTable("conflict")
+        for action in ("disable", "enable", "update"):
+            self.assertRaises(firewall.ForeignTable, runtime.deploy, action)
+        self.assertRaises(firewall.ForeignTable, self.start)
+        firewall.transaction.assert_not_called()
+        runtime.fetch.assert_not_called()
+
+    def test_lost_table_cannot_be_confirmed(self):
+        token = self.start()
+        firewall.owned.return_value = False
+        self.assertRaisesRegex(ValueError, "状态已改变", runtime.deploy, "confirm", token=token)
+        self.assertEqual(guard.read(self.root)["id"], token)
+        self.assertEqual(runtime.versions(), [self.first])
+
+    def test_no_active_rules_cannot_be_enabled(self):
+        self.p["enabled"] = False
+        self.policy.write_text(json.dumps(self.p), encoding="utf-8")
+        firewall.owned.return_value = False
+        self.approve()
+        runtime.set_timer.assert_called_with("")
+        self.assertRaisesRegex(ValueError, "没有启用规则", runtime.deploy, "enable")
+
+    def test_uninstall_and_purge_flags_are_unambiguous(self):
+        with patch.object(sys, "platform", "linux"), patch.object(runtime, "deploy") as deploy:
+            for flags in ([], ["--purge"]):
+                self.assertEqual(main(["uninstall", *flags]), 0)
+                self.assertEqual(deploy.call_args.kwargs["purge"], bool(flags))
+            with self.assertRaises(SystemExit):
+                main(["uninstall", "--pur"])
 
     def test_committed_manifest_wins_if_pending_cleanup_interrupted(self):
         token = self.start()

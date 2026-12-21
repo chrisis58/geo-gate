@@ -31,6 +31,8 @@ def parser():
             p.add_argument("--output", required=True, type=Path, help="输出路径，如 preview.nft")
     for action, help_text in [
         ("status", "查看本机已部署版本"),
+        ("disable", "停用地域限制和定时更新，保留策略与历史"),
+        ("enable", "立即恢复最近已确认的规则及定时更新"),
         ("update", "按已确认的策略下载、验证、更新，可能更改防火墙"),
         ("restore", "从本机最后成功版本恢复防火墙，不联网"),
         ("rollback", "撤销试用，若无试用则恢复上一版规则、数据和定时计划"),
@@ -38,12 +40,18 @@ def parser():
         sub.add_parser(action, help=help_text)
     confirm = sub.add_parser("confirm", help="确认本次临时策略并同步计划")
     confirm.add_argument("token", metavar="VERSION", help="apply 输出的 gen-... 版本号")
+    remove = sub.add_parser("uninstall", help="卸载程序，默认保留历史数据", allow_abbrev=False)
+    remove.add_argument("--purge", action="store_true", help="同时永久删除本地策略、IP 库和历史数据")
     return root
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
+        if list(argv) == ["_install"]:
+            from .installation import install
+            install()
+            return 0
         if len(argv) == 2 and argv[0] == "_watch":
             runtime.watch(argv[1])
             return 0
@@ -51,6 +59,8 @@ def main(argv=None):
         if args.action == "status":
             record = guard.read(runtime.STATE)
             history = runtime.versions()
+            if runtime.disabled():
+                print("已停用，自动更新和开机恢复已暂停")
             if record and (not history or history[0].name != record["id"]):
                 left = math.ceil(guard.remaining(record))
                 print("待确认", record["id"], "剩余", left, "秒")
@@ -63,10 +73,11 @@ def main(argv=None):
                 print("最近已确认" if i == 0 else "上一版", directory.name, repr(policy["name"]),
                       "启用规则", len(active_rules(policy)), "数据源", policy["update"]["source"])
             return 0
-        if args.action in ("apply", "confirm", "update", "restore", "rollback"):
+        if args.action in ("apply", "confirm", "update", "restore", "rollback",
+                           "enable", "disable", "uninstall"):
             require(sys.platform.startswith("linux"), "部署操作仅支持 Linux")
             runtime.deploy(args.action, getattr(args, "policy", None), getattr(args, "input", None),
-                           getattr(args, "token", None))
+                           getattr(args, "token", None), purge=getattr(args, "purge", False))
             return 0
         policy = load_policy(args.policy)
         if args.action == "timer":

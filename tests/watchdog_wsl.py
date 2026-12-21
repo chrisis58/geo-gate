@@ -40,6 +40,7 @@ def isolated_client(directory, role, token=None):
             (directory / "finished").write_text(str(guard.now()))
 
     with patch.object(runtime, "STATE", directory), \
+         patch.object(runtime.firewall, "owned", return_value=True), \
          patch.object(runtime, "TIMER", directory / "timer"), \
          patch.object(runtime, "check", lambda path: path.read_bytes()), \
          patch.object(runtime, "activate", simulate), \

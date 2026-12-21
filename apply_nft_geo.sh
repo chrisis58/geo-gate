@@ -30,11 +30,23 @@ fi
 
 dir=$(mktemp -d)
 rules="$dir/geo.nft"
-trap 'rm -f -- "$rules"; rmdir -- "$dir"' EXIT
+trap 'rm -f -- "$dir/geo.nft" "$dir/batch.nft"; rmdir -- "$dir"' EXIT
 python3 "$generator" "$@" --output "$rules"
+if nft list table inet geo_gate_filter >/dev/null 2>&1; then
+    # 若表被替换，删除标记链失败将中止整个事务。
+    nft list chain inet geo_gate_filter geo_gate_single >/dev/null 2>&1 || {
+        echo "inet geo_gate_filter 不属于单端口工具，拒绝覆盖" >&2; exit 1;
+    }
+    {
+        echo 'delete chain inet geo_gate_filter geo_gate_single'
+        echo 'delete table inet geo_gate_filter'
+        cat "$rules"
+    } > "$dir/batch.nft"
+    rules="$dir/batch.nft"
+fi
 nft -c -f "$rules"
 echo "nft 只读校验通过"
 if [[ $action == --apply ]]; then
     nft -f "$rules"
-    echo "已原子替换 inet geo_port_filter"
+    echo "已原子替换 inet geo_gate_filter"
 fi

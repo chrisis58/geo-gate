@@ -21,7 +21,14 @@ python3 geoctl timer --policy policy.json
 
 **`geoctl apply` 临时生效后，请在 60 秒内执行终端输出的确认命令，超时未确认将自动回滚。** 可以直接在当前会话确认。确认成功后才发布版本和更新计划。
 
-安装、日志灰度、正式加载、systemd 定时更新、离线恢复与回滚见 [服务端指南](server/README.md)。新旧工具共享 `inet geo_port_filter`，迁移时先停用旧定时任务，避免两者互相覆盖。旧单端口脚本不提供确认窗口。
+安装、日志灰度、正式加载、定时更新及卸载见 [服务端指南](server/README.md)。固定使用 `inet geo_gate_filter`，只管理带本机归属标记的专用表。多规则服务端和单端口工具请选择一种使用。
+
+| 命令 | 效果 |
+|---|---|
+| `sudo geoctl disable` | 移除专用表，暂停自动更新和开机恢复，保留策略 |
+| `sudo geoctl enable` | 立即离线恢复最近已确认规则和更新计划 |
+| `sudo geoctl uninstall` | 卸载程序、专用表和服务，保留已停用的数据 |
+| `sudo geoctl uninstall --purge` | 卸载并永久删除策略、地址库和历史版本 |
 
 ## 旧版单端口工具（独立使用）
 
@@ -47,12 +54,12 @@ sudo nft -c -f preview.nft
 
 ## 云服务器部署
 
-将工具放入仅管理员可写的 `/opt/geo-gate`。以下示例中的城市、端口、协议及文档示例 IP 均需按实际情况修改。保留云控制台和已有管理会话，确认白名单是服务器看到的出口地址。先确认 `inet geo_port_filter` 未被其他服务占用。
+将单端口工具放入仅管理员可写的 `/opt/geo-gate-single`。以下示例中的城市、端口、协议及文档示例 IP 均需按实际情况修改。保留云控制台和已有管理会话，确认白名单是服务器看到的出口地址。该工具使用独立的 `geo_gate_single` 标记链，没有 60 秒确认窗口。
 
 **1. 生成并只读检查。** 在 Bash 中设置本次参数。若要在灰度和正式部署时固定数据版本，请把 `--source github` 换成同一份已审核的本地文件 `--input /绝对路径/ip.merge.txt`。
 
 ```bash
-cd /opt/geo-gate
+cd /opt/geo-gate-single
 args=(--source github --city 杭州市 --port 8080 --proto tcp --allow-ips 192.0.2.9)
 sudo bash apply_nft_geo.sh --check "${args[@]}" --mode log-only
 ```
@@ -68,14 +75,14 @@ sudo journalctl -k --since "10 minutes ago" | grep -F 'geo-port denied:'
 
 ```bash
 sudo bash apply_nft_geo.sh --apply "${args[@]}" --mode enforce
-sudo nft list chain inet geo_port_filter input
+sudo nft list chain inet geo_gate_filter input
 ```
 
 **4. 定时更新。** 通过 `sudo crontab -e` 添加下列内容，替换成上一步的实际参数。需要 util-linux 的 `flock`。每日 03:17 更新，检查日志及非零退出状态。回退前先停用这条任务。
 
 ```cron
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-17 3 * * * flock -n /run/geo-gate.lock /bin/bash /opt/geo-gate/apply_nft_geo.sh --apply --source github --city 杭州市 --port 8080 --proto tcp --allow-ips 192.0.2.9 --mode enforce >>/var/log/geo-gate.log 2>&1
+17 3 * * * flock -n /run/geo-gate.lock /bin/bash /opt/geo-gate-single/apply_nft_geo.sh --apply --source github --city 杭州市 --port 8080 --proto tcp --allow-ips 192.0.2.9 --mode enforce >>/var/log/geo-gate.log 2>&1
 ```
 
 ## 作用范围与验证记录

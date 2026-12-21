@@ -6,8 +6,10 @@ from ipaddress import IPv4Address, IPv4Network, collapse_addresses, summarize_ad
 from extract_city_cidrs import EXCLUDED, MUNICIPALITIES, city_key
 from .policy import REGIONS, active_ips, active_rules, port_ranges, require
 
-TABLE = "inet geo_port_filter"
-RESET = f"add table {TABLE}\ndelete table {TABLE}\n"
+TABLE = "inet geo_gate_filter"
+# Offline previews never delete an existing table. Only geoctl can replace it.
+CREATE = f"create table {TABLE}\n"
+EMPTY = "# GeoGate: no active rules\n"
 
 # Resolve exact names within a province. Never match an arbitrary substring.
 PROVINCES = {name: name for name in REGIONS}
@@ -108,7 +110,7 @@ def named_set(name, networks):
 def render(policy, database=None, strict=False):
     rules = active_rules(policy)
     if not rules:
-        return RESET, "无启用规则，生效后将移除专用表"
+        return EMPTY, "无启用规则，生效后将移除专用表"
     wanted = {key for r in rules for key in targets(r)}
     data, skipped = collect(database, wanted, strict)
     sets, chains, dispatch = [], [], []
@@ -153,5 +155,5 @@ def render(policy, database=None, strict=False):
         "        ct state established,related accept", '        iifname "lo" accept',
         *dispatch, "    }", "}", "",
     ]
-    batch = RESET + f"table {TABLE} {{\n" + "".join(sets + chains) + "\n".join(base)
+    batch = CREATE + f"table {TABLE} {{\n" + "".join(sets + chains) + "\n".join(base)
     return batch, f"启用规则={len(rules)} 地区集合={len(wanted)} 集合内CIDR合计={count} 异常跳过={skipped}"

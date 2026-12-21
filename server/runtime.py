@@ -13,9 +13,9 @@ from contextlib import contextmanager
 from urllib.request import urlopen
 
 from extract_city_cidrs import SOURCES, write_atomic
-from . import guard
+from . import firewall, guard
 from .policy import active_rules, load_policy, require
-from .rules import RESET, render
+from .rules import EMPTY, render
 
 STATE = Path("/var/lib/geo-gate")
 TIMER = Path("/etc/systemd/system/geo-gate-update.timer")
@@ -47,7 +47,15 @@ WantedBy=timers.target
 """
 
 
+def verify_timer():
+    require(not TIMER.is_symlink() and (not TIMER.exists() or
+            TIMER.read_text(encoding="utf-8").startswith(
+                "[Unit]\nDescription=Refresh GeoGate address database and firewall\n")),
+            f"定时器文件已被占用：{TIMER}")
+
+
 def set_timer(text):
+    verify_timer()
     def ctl(*args):
         subprocess.run(["systemctl", *args], check=True, timeout=90)
 
@@ -102,19 +110,24 @@ def build(policy, directory, local=None, strict=True, previous=None):
 
 
 def check(path):
-    subprocess.run(["nft", "-c", "-f", str(path)], check=True)
+    firewall.transaction(STATE, path.read_text(encoding="utf-8"), check=True)
 
 
 def activate(path):
-    subprocess.run(["nft", "-f", str(path)], check=True, timeout=30)
+    firewall.transaction(STATE, path.read_text(encoding="utf-8"))
 
 
 @contextmanager
 def locked():
     import fcntl
+    require(not STATE.is_symlink(), "拒绝使用符号链接作为部署目录")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(STATE.stat().st_uid == os.geteuid() and not (STATE.stat().st_mode & 0o022),
+            "部署目录所有者或权限不安全")
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require(os.path.samestat(os.fstat(lock.fileno()), (STATE / "lock").stat()),
+                "部署目录已更换，请重新执行")
         yield
 
 
@@ -162,6 +175,7 @@ def pending(old):
     """Called under lock. A committed manifest wins if confirm was interrupted."""
     record = guard.read(STATE)
     if record and old and old[0].name == record["id"]:
+        (STATE / "disabled").unlink(missing_ok=True)
         (STATE / "pending.json").unlink()
         return None
     return record
@@ -181,10 +195,10 @@ def revert(record):
 def trial(candidate, old):
     check(candidate / "rules.nft")
     fallback = candidate / "fallback.nft"
-    if old:
+    if old and not disabled():
         shutil.copyfile(old[0] / "rules.nft", fallback)
     else:
-        write_atomic(fallback, guard.initial_rules())
+        write_atomic(fallback, EMPTY)
     check(fallback)
     # Deadline zero means the applying process died before recording success.
     # The separate worker must acquire the same lock before it can revert.
@@ -211,7 +225,10 @@ def confirm(record, old, token):
     require(record is not None, "没有待确认策略")
     require(record["id"] == token, "版本号不匹配，请用 geoctl status 查看待确认版本")
     candidate = STATE / token
-    schedule = timer_text(load_policy(candidate / "policy.json"))
+    policy = load_policy(candidate / "policy.json")
+    schedule = timer_text(policy)
+    require(firewall.owned(STATE) == bool(active_rules(policy)),
+            "试用期间专用表状态已改变，拒绝确认")
     if guard.remaining(record) <= 0:
         revert(record)
         raise ValueError("确认已超时，已恢复试用前规则")
@@ -225,6 +242,7 @@ def confirm(record, old, token):
         if candidate not in versions():
             revert(record)
         raise
+    (STATE / "disabled").unlink(missing_ok=True)
     (STATE / "pending.json").unlink()
     (candidate / "fallback.nft").unlink(missing_ok=True)
     (candidate / "watch.ready").unlink(missing_ok=True)
@@ -254,7 +272,49 @@ def watch(token):
                 return
 
 
-def deploy(action, policy_path=None, local=None, token=None):
+def disabled():
+    return (STATE / "disabled").exists()
+
+
+def disable():
+    """Persist the stop across restore, updates, reboot and reinstallation."""
+    firewall.owned(STATE)
+    was_disabled = disabled()
+    previous = TIMER.read_text(encoding="utf-8") if TIMER.exists() else ""
+    write_atomic(STATE / "disabled", "disabled\n")
+    try:
+        set_timer("")
+        firewall.transaction(STATE, EMPTY)
+    except Exception:
+        if not was_disabled:
+            (STATE / "disabled").unlink(missing_ok=True)
+        if previous:
+            set_timer(previous)
+        raise
+    print("已停用地域限制和定时更新，保留已确认策略")
+
+
+def enable(current):
+    policy = load_policy(current / "policy.json")
+    require(active_rules(policy), "已确认策略没有启用规则，请用 apply 部署有效策略")
+    if not disabled() and firewall.owned(STATE):
+        print("地域限制已启用")
+        return
+    rules = current / "rules.nft"
+    check(rules)
+    activate(rules)
+    try:
+        set_timer(timer_text(policy))
+        (STATE / "disabled").unlink(missing_ok=True)
+    except Exception:
+        if disabled():
+            firewall.transaction(STATE, EMPTY)
+            set_timer("")
+        raise
+    print("已恢复已确认策略及其更新计划", current.name)
+
+
+def deploy(action, policy_path=None, local=None, token=None, purge=False):
     """Serialise operator actions, timed refresh and timeout recovery."""
     os.umask(0o077)
     with locked():
@@ -262,6 +322,17 @@ def deploy(action, policy_path=None, local=None, token=None):
         record = pending(old)
         if action == "confirm":
             confirm(record, old, token)
+            return
+        if action in ("uninstall", "disable", "enable"):
+            require(not record, "存在待确认策略，请先 confirm 或 rollback")
+            if action == "uninstall":
+                from .installation import uninstall
+                uninstall(purge)
+            elif action == "disable":
+                disable()
+            else:
+                require(old, "没有已确认策略，请先 apply")
+                enable(old[0])
             return
         if record:
             if action in ("restore", "rollback") or guard.remaining(record) <= 0:
@@ -273,6 +344,11 @@ def deploy(action, policy_path=None, local=None, token=None):
                 print("等待人工确认，本次更新跳过")
                 return
             raise ValueError("已有待确认策略，请先 confirm 或 rollback")
+        if disabled() and action != "apply":
+            if action in ("restore", "update"):
+                print("GeoGate 已停用，跳过")
+                return
+            raise ValueError("已停用，请先 enable 或 apply")
         require(old or action == "apply", "没有已生效策略，请先执行 apply")
         if action == "restore":
             rules = old[0] / "rules.nft"
@@ -288,6 +364,7 @@ def deploy(action, policy_path=None, local=None, token=None):
         if updating and not calendar(policy):
             print("未启用更新或没有启用规则，跳过")
             return
+        firewall.owned(STATE)
         candidate = Path(tempfile.mkdtemp(dir=STATE, prefix="gen-"))
         try:
             if not build(policy, candidate, local, previous=old[0] if updating else None):

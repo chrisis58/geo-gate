@@ -1,7 +1,7 @@
 # mode=log-only
-add table inet geo_port_filter
-delete table inet geo_port_filter
-table inet geo_port_filter {
+create table inet geo_gate_filter
+table inet geo_gate_filter {
+    chain geo_gate_single { }
     set allowed_city_v4 {
         type ipv4_addr
         flags interval

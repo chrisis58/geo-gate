@@ -10,7 +10,6 @@ import time
 
 from extract_city_cidrs import write_atomic
 from .policy import require
-from .rules import TABLE, RESET
 
 SECONDS = 60
 CTL = Path(__file__).resolve().parents[1] / "geoctl"
@@ -45,21 +44,6 @@ def read(state):
 
 def write(state, record):
     write_atomic(state / "pending.json", json.dumps(record) + "\n")
-
-
-def initial_rules():
-    """First deployment may be migrating from an older standalone ruleset."""
-    def nft(*args):
-        return subprocess.run(["nft", *args], check=True, capture_output=True,
-                              encoding="utf-8", timeout=15).stdout
-
-    tables = json.loads(nft("-j", "list", "tables"))["nftables"]
-    family, name = TABLE.split()
-    for item in tables:
-        table = item.get("table", {})
-        if table.get("family") == family and table.get("name") == name:
-            return RESET + nft("-n", "list", "table", family, name)
-    return RESET
 
 
 def launch(directory):
