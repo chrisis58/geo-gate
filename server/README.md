@@ -73,7 +73,7 @@ sudo geogate apply --policy policy.json --input ipv4_source.txt --input-v6 ipv6_
 - `generate` 输出可读的 nft 文本供审阅。本地预览可接受片段，线上和部署操作检查连续全库。在线模式使用 GitHub 或 Gitee 的 ip2region 地址库。固定 v2.7.0 快照仅支持 IPv4。检查和部署时可显式提供相同的本地库。旧版七列和新版七列都支持。
 - `check` 先只读检查目标表归属，再在程序新建的网络命名空间内提交临时规则给内核验证。仅验证进程持有该网络，进程退出即释放。创建隔离环境需要 CAP_SYS_ADMIN。无法隔离时直接失败，绝不回退到本机网络加载。`apply` 通过原生 Netlink 在目标命名空间中提交单个事务，无需解析预览文件。
 - `apply` 会真实修改访问控制。先保留云控制台、当前 SSH 连接并设置运维出口白名单。先用仅日志模式，核对 `sudo journalctl -k --since '10 minutes ago'` 中的 `geo-gate ` 前缀及实际新连接后再切换到拦截。
-- 启用前，独立的临时 systemd 看护服务须完成就绪握手。临时生效后开始 60 秒计时。执行输出的 `sudo geogate confirm gen-...` 命令即可在当前会话确认。`sudo geogate status` 显示剩余时间和命令。超时或重启撤销未确认策略。首次部署或从停用状态试用失败时只移除试用表。主机停止运行或内核拒绝写入时无法保证按时恢复。
+- 启用前，独立的临时 systemd 看护服务须完成就绪握手。临时生效后开始 60 秒计时。执行输出的 `sudo geogate confirm gen-...` 命令即可在当前会话确认。`sudo geogate status` 显示剩余时间和命令，`sudo geogate stats` 可即时查看当前规则的内核放行与拦截计数。超时或重启撤销未确认策略。首次部署或从停用状态试用失败时只移除试用表。主机停止运行或内核拒绝写入时无法保证按时恢复。
 - 不同 Profile 会替换整个已部署策略。关闭策略或关闭所有规则后重新应用并确认可移除专用表。只关闭 IP 库自动更新会保留过滤。
 
 ## 规则和共存
@@ -88,6 +88,7 @@ sudo geogate apply --policy policy.json --input ipv4_source.txt --input-v6 ipv6_
 
 | 命令 | 行为 |
 |---|---|
+| `sudo geogate stats [--json]` | 只读查询内核表计数器，按规则展示白名单放行、地区放行与拦截/未匹配统计 |
 | `sudo geogate update` | 使用已确认策略检查专用表并刷新 IP 库，数据未变时保留规则和计数器 |
 | `sudo geogate reconcile` | 离线检查完整性，仅重建意外丢失的专用表 |
 | `sudo geogate restore` | 离线加载当前已确认快照，试用期间撤销试用 |
@@ -113,7 +114,7 @@ sudo journalctl -u geo-gate-reconcile.service -u geo-gate-update.service -n 30
 ```bash
 go test ./...
 go vet ./...
-sudo unshare --net env GEOGATE_TEST_NETNS=yes go test -count=1 ./server -run 'TestNetlink|TestDualRefresh'
+sudo unshare --net env GEOGATE_TEST_NETNS=yes go test -count=1 ./server -run 'TestNetlink|TestDualRefresh|TestStatsNetlink'
 ```
 
 以下端到端测试只在启用 systemd、未安装 GeoGate 的一次性 WSL2 上运行。会实际安装、启停和卸载程序，并在隔离命名空间发起 TCP 和 UDP 请求。须按顺序执行，需要 Python 3、nft、iproute2、util-linux 和相应测试管理器。

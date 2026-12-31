@@ -22,7 +22,7 @@ var notices string
 type options struct {
 	input              inputs
 	policy, output, id string
-	purge              bool
+	purge, jsonOut     bool
 }
 
 const usage = `GeoGate · 城市级 TCP/UDP 访问控制
@@ -35,6 +35,7 @@ const usage = `GeoGate · 城市级 TCP/UDP 访问控制
   geogate apply --policy FILE [--input DB4] [--input-v6 DB6]   试用 60 秒
   geogate confirm VERSION            确认策略
   geogate status | doctor            查看状态或只读诊断
+  geogate stats [--json]             查看各规则内核访问计数统计
   geogate update | reconcile         更新 IP 库或离线恢复丢失表
   geogate rollback | restore         回滚或重新加载
   geogate disable | enable           停用或恢复已确认策略
@@ -77,6 +78,8 @@ func run(args []string) error {
 		}
 	case "uninstall":
 		f.BoolVar(&opts.purge, "purge", false, "永久删除策略和版本")
+	case "stats":
+		f.BoolVar(&opts.jsonOut, "json", false, "以 JSON 格式输出")
 	case "status", "doctor", "update", "reconcile", "rollback", "restore", "disable", "enable", "install", "confirm", "_watch":
 	default:
 		return fmt.Errorf("未知命令 %q，请用 geogate --help", action)
@@ -161,6 +164,8 @@ func run(args []string) error {
 	switch action {
 	case "install":
 		return install()
+	case "stats":
+		return runStats(opts.jsonOut)
 	case "_watch":
 		return watch(opts.id)
 	default:

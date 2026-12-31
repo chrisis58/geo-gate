@@ -148,12 +148,14 @@ func queue(c *nft.Conn, p plan, owner string, present bool) error {
 			}
 			add(gate, meta(expr.MetaKeyNFPROTO), equal([]byte{proto}),
 				payload(expr.PayloadBaseNetworkHeader, offset, s.KeyType.Bytes),
-				&expr.Lookup{SourceRegister: 1, SetName: name, SetID: s.ID}, accept())
+				&expr.Lookup{SourceRegister: 1, SetName: name, SetID: s.ID},
+				&expr.Counter{}, accept())
 		}
 		if g.Mode != "log-only" {
 			add(gate, &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictDrop})
 		} else {
-			add(gate, &expr.Limit{Type: expr.LimitTypePkts, Rate: 5, Unit: expr.LimitTimeSecond, Burst: 10},
+			add(gate, &expr.Counter{},
+				&expr.Limit{Type: expr.LimitTypePkts, Rate: 5, Unit: expr.LimitTimeSecond, Burst: 10},
 				&expr.Log{Key: 1 << unix.NFTA_LOG_PREFIX, Data: []byte("geo-gate " + g.ID + ": ")})
 		}
 		for _, proto := range g.Protocols {

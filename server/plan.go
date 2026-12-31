@@ -258,12 +258,12 @@ func (p plan) preview() string {
 	for i, g := range p.Gates {
 		fmt.Fprintf(&b, "    chain gate_%d {\n", i)
 		for _, name := range g.Sets {
-			fmt.Fprintf(&b, "        %s saddr @%s accept\n", keywords[name], name)
+			fmt.Fprintf(&b, "        %s saddr @%s counter accept\n", keywords[name], name)
 		}
 		if g.Mode != "log-only" {
 			b.WriteString("        counter drop\n")
 		} else {
-			fmt.Fprintf(&b, "        limit rate 5/second burst 10 packets log prefix \"geo-gate %s: \"\n", g.ID)
+			fmt.Fprintf(&b, "        counter limit rate 5/second burst 10 packets log prefix \"geo-gate %s: \"\n", g.ID)
 		}
 		b.WriteString("    }\n")
 		ports := g.Ports[0]

@@ -134,7 +134,7 @@ func TestDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	preview := s.preview()
-	for _, v := range []string{"create table inet geo_gate_filter", "flags interval", "1.1.2.0/24", "1.1.3.0/24", "1.1.4.0/24", "1.1.5.0/24", "@extra_4_v4", "tcp dport 9000-9010", "udp dport 9000-9010", "ct state established,related accept", "limit rate 5/second"} {
+	for _, v := range []string{"create table inet geo_gate_filter", "flags interval", "1.1.2.0/24", "1.1.3.0/24", "1.1.4.0/24", "1.1.5.0/24", "@extra_4_v4 counter accept", "tcp dport 9000-9010", "udp dport 9000-9010", "ct state established,related accept", "counter limit rate 5/second"} {
 		t.Run(v, func(t *testing.T) {
 			if !strings.Contains(preview, v) {
 				t.Fatal("missing")

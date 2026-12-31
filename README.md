@@ -39,7 +39,7 @@ geogate validate --policy policy.json &&
   sudo geogate apply --policy policy.json
 ```
 
-**`apply` 立即生效。请在 60 秒内执行终端打印的 `sudo geogate confirm …` 命令，否则自动回滚。** 可在当前会话确认。用 `sudo geogate status` 查看倒计时和确认命令，或用 `sudo geogate rollback` 立即撤销试用。
+**`apply` 立即生效。请在 60 秒内执行终端打印的 `sudo geogate confirm …` 命令，否则自动回滚。** 可在当前会话确认。用 `sudo geogate status` 查看倒计时和确认命令，`sudo geogate stats` 查看各规则实时放行与拦截计数，或用 `sudo geogate rollback` 立即撤销试用。
 
 地域规则建议先用「仅记录日志」，用 `sudo journalctl -k -g 'geo-gate '` 查看未匹配来源，再切换到「拦截」并重新部署。确认后，若已启用地域规则和自动更新，systemd 会按计划刷新地址库和规则。
 

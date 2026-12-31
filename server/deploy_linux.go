@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	nft "github.com/google/nftables"
 	"golang.org/x/sys/unix"
 )
 
@@ -152,6 +153,10 @@ func inspect(s state, p plan, live string) (bool, error) {
 	if e != nil {
 		return false, e
 	}
+	return inspectConn(c, s, p, live)
+}
+
+func inspectConn(c *nft.Conn, s state, p plan, live string) (bool, error) {
 	present, e := owned(c, s.Owner)
 	if e != nil {
 		return false, e
